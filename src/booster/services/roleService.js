@@ -110,15 +110,34 @@ export async function editBoosterRole(guild, userId, updates) {
   await assertBoundary(guild, discordRole);
 
   const patch = {};
-  if (updates.name  !== undefined) { patch.name  = updates.name;  doc.name  = updates.name;  }
-  if (updates.color !== undefined) { patch.color = updates.color; doc.color = updates.color; }
-  if (updates.icon  !== undefined) { patch.icon  = updates.icon;  doc.icon  = updates.icon;  }
+  if (updates.name !== undefined) {
+    patch.name = updates.name;
+    doc.name = updates.name;
+  }
 
-  await discordRole.edit(patch);
+  if (updates.color !== undefined) {
+    patch.color = updates.color;
+    doc.color = updates.color;
+  }
+
+  if (updates.icon !== undefined) {
+    patch.icon = updates.icon;
+    doc.icon = updates.icon;
+  }
+
+  if (Object.keys(patch).length > 0) {
+    await discordRole.edit(patch).catch((err) => {
+      throw new Error(`Failed to edit Discord role: ${err.message}`);
+    });
+  }
+
   if (updates.color !== undefined || updates.colorSecondary !== undefined) {
     doc.colorSecondary = updates.colorSecondary ?? null;
-    await applyRoleColors(guild, discordRole.id, doc.color, doc.colorSecondary);
+    await applyRoleColors(guild, discordRole.id, doc.color, doc.colorSecondary).catch((err) => {
+      log('warn', 'RoleService', `Failed to apply role colors for ${discordRole.id}: ${err.message}`);
+    });
   }
+
   await doc.save();
   return { doc, discordRole };
 }

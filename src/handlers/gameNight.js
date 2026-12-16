@@ -1,6 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags } from 'discord.js';
 import { isAdmin } from '../booster/utils/validators.js';
-import { checkNightAnswer, nightEmbed, pickNightRounds } from '../games/nightGames.js';
+import { nightEmbed, pickNightRounds } from '../games/nightGames.js';
 import { createChampionService } from '../services/gameNightChampion.js';
 
 const COMMAND = /^\.gamenight(?:\s+(start|status|stop|role)(?:\s+(.+))?)?$/i;
@@ -85,10 +85,10 @@ export class GameNight {
       const components = game.choices ? [new ActionRowBuilder().addComponents(game.choices.map((choice, index) =>
         new ButtonBuilder().setCustomId(BUTTON_PREFIX + index).setLabel(choice).setStyle(ButtonStyle.Secondary)
       ))] : [];
-      const copy = session.index === 0 ? '**Game Night is on!** One point per correct win.\n' : '';
+      const copy = session.index === 0 ? '**Game Night is on!** Everyone can answer every round. Each correct answer earns a point.\n' : '';
       const msg = await session.channel.send({
         content: copy + `**Round ${session.index + 1}/${session.rounds.length}**`,
-        embeds: [nightEmbed(game, state)], components, allowedMentions: NO_PINGS,
+        embeds: [nightEmbed(game, state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
       });
       const round = { game, msg, ready: !game.reveal, guesses: new Map() };
       if (this.sessions.get(session.guildId) !== session) {
@@ -100,7 +100,7 @@ export class GameNight {
         session.timer = this.setTimer(async () => {
           if (this.sessions.get(session.guildId) !== session || session.round !== round) return;
           try {
-            await msg.edit({ embeds: [nightEmbed(game)], allowedMentions: NO_PINGS });
+            await msg.edit({ embeds: [nightEmbed(game)], components, allowedMentions: NO_PINGS });
           } catch {
             await this.finishRound(session, round);
             return;
@@ -123,19 +123,6 @@ export class GameNight {
     }
   }
 
-  async answer(message) {
-    const session = this.sessions.get(message.guild.id);
-    const round = session?.round;
-    if (!session || session.channel.id !== message.channel.id || !round || round.game.choices) return false;
-    if (!round.ready) return false;
-    const userId = message.author.id;
-    const count = round.guesses.get(userId) ?? 0;
-    if (count >= 4) return true;
-    round.guesses.set(userId, count + 1);
-    if (checkNightAnswer(round.game, message.content)) await this.finishRound(session, round, userId);
-    return true;
-  }
-
   async button(interaction) {
     const session = this.sessions.get(interaction.guildId);
     const round = session?.round;
@@ -145,33 +132,36 @@ export class GameNight {
       !round || !round.game.choices || round.msg.id !== interaction.message?.id) {
       return reply('That Game Night round has ended.');
     }
+    if (!round.ready) return reply('Wait until the answers open.');
     const userId = interaction.user.id;
     if (round.guesses.has(userId)) return reply('You already answered this round.');
-    round.guesses.set(userId, 1);
-    if (Number(match[1]) !== round.game.correctIndex) return reply('Not quite. You can try the next round.');
-    // Claim the win before awaiting Discord, so simultaneous correct clicks cannot both score.
-    const finished = this.finishRound(session, round, userId);
-    await interaction.deferUpdate().catch(() => {});
-    await finished;
+    round.guesses.set(userId, Number(match[1]));
+    return reply('Answer locked in. Results appear when the timer ends.');
   }
 
-  async finishRound(session, round, winnerId) {
+  async finishRound(session, round) {
     if (this.sessions.get(session.guildId) !== session || session.round !== round) return;
     this.clearTimer(session.timer);
     session.timer = null;
     session.round = null;
-    if (winnerId) session.scores.set(winnerId, (session.scores.get(winnerId) ?? 0) + 1);
+    let correctCount = 0;
+    for (const [id, choice] of round.guesses) {
+      if (choice === round.game.correctIndex) {
+        session.scores.set(id, (session.scores.get(id) ?? 0) + 1);
+        correctCount++;
+      }
+    }
     await this.disableButtons(round);
     if (this.sessions.get(session.guildId) !== session) return;
-    const embed = nightEmbed(round.game, 'done', winnerId ? `<@${winnerId}>` : null);
+    const embed = nightEmbed(round.game, 'done', correctCount);
     const last = session.index + 1 === session.rounds.length;
-    const top = Math.max(0, ...session.scores.values());
+    const top = [...session.scores.values()].reduce((max, points) => Math.max(max, points), 0);
     const leaders = [...session.scores].filter(([, score]) => score === top).map(([id]) => id);
-    const result = !leaders.length ? 'No winner tonight.' : leaders.length === 1 ? `Champion: <@${leaders[0]}>` : `Tied for first: ${leaders.map(id => `<@${id}>`).join(', ')}`;
+    const result = !leaders.length ? 'No winner tonight.' : leaders.length === 1 ? `Champion: <@${leaders[0]}>` : `Co-champions: ${leaders.slice(0, 20).map(id => `<@${id}>`).join(', ')}${leaders.length > 20 ? ` and ${leaders.length - 20} more` : ''}`;
     let award = '';
-    if (last && leaders.length === 1) {
+    if (last && leaders.length) {
       session.finishing = true;
-      award = await this.champion.award(session.guild, leaders[0])
+      award = await this.champion.award(session.guild, leaders)
         .catch(() => 'The score is final, but I could not verify the Champion role transfer.');
       if (this.sessions.get(session.guildId) !== session) return;
     }
@@ -190,7 +180,7 @@ export class GameNight {
 
   scoreboard(session) {
     const scores = [...session.scores].sort((a, b) => b[1] - a[1]);
-    return scores.length ? scores.map(([id, points]) => `<@${id}>: ${points}`).join(' · ') : 'No points yet.';
+    return scores.length ? scores.slice(0, 20).map(([id, points]) => `<@${id}>: ${points}`).join(' · ') + (scores.length > 20 ? ` · +${scores.length - 20} more` : '') : 'No points yet.';
   }
 
   async disableButtons(round) {

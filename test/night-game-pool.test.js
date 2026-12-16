@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkNightAnswer, nightEmbed, pickNightRounds } from '../src/games/nightGames.js';
+import { nightEmbed, pickNightRounds } from '../src/games/nightGames.js';
 import { createChampionService } from '../src/services/gameNightChampion.js';
 
 let seed = 24;
@@ -14,13 +14,12 @@ test('ten different exclusive games can be picked, three distinct games per even
     for (const game of rounds) {
       seen.add(game.id);
       assert.ok(nightEmbed(game).toJSON().description);
-      if (game.choices) {
-        assert.equal(game.choices[game.correctIndex], game.solution);
-        assert.equal(checkNightAnswer(game, game.solution), false); // button-only
-      } else assert.equal(checkNightAnswer(game, game.solution), true);
+      assert.equal(game.choices.length, 4);
+      assert.equal(new Set(game.choices.map(choice => choice.toLowerCase())).size, 4);
+      assert.equal(game.choices[game.correctIndex], game.solution);
       if (game.id === 'memory') {
         assert.match(game.solution, /^[1-9]{5}$/);
-        assert.doesNotMatch(nightEmbed(game).toJSON().description, new RegExp(game.solution));
+        assert.match(nightEmbed(game).toJSON().description, /Which code/);
       }
     }
   }
@@ -41,7 +40,7 @@ function fixture({ channelGrant = false, failRemove = false } = {}) {
       },
     } };
   };
-  const old = member('old', true), winner = member('winner', false);
+  const old = member('old', true), winner = member('winner', false), second = member('second', false), manual = member('manual', true);
   const roleHolder = { value: { roleId, championId: 'old' } };
   const model = {
     findOne: () => ({ lean: async () => roleHolder.value }),
@@ -55,26 +54,30 @@ function fixture({ channelGrant = false, failRemove = false } = {}) {
   const guild = {
     id: 'guild', ownerId: 'admin', roles: { cache: new Map([[roleId, role]]) },
     channels: { cache: new Map([['channel', { permissionOverwrites: { cache: new Map([[roleId, { allow }]]) } }]]) },
-    members: { me: { permissions: { has: () => true } }, fetch: async (id) => id === 'old' ? old : winner },
+    members: { me: { permissions: { has: () => true } }, fetch: async ({ user }) => ({old, winner, second, manual})[user] },
   };
   const actor = { id: 'admin', permissions: { has: () => true } };
   return { service: createChampionService({ model }), guild, actor, log, roleHolder };
 }
 test('champion transfer adds the new winner and removes only the tracked previous holder', async () => {
   const { service, guild, log, roleHolder } = fixture();
-  assert.match(await service.award(guild, 'winner'), /Champion role/);
-  assert.deepEqual(log, [['add', 'winner'], ['remove', 'old']]);
-  assert.equal(roleHolder.value.championId, 'winner');
+  assert.match(await service.award(guild, ['winner', 'second', 'manual']), /Champion role/);
+  assert.deepEqual(log, [['add', 'winner'], ['add', 'second'], ['remove', 'old']]);
+  assert.deepEqual(roleHolder.value.championIds, ['winner', 'second']);
+  log.length = 0;
+  await service.award(guild, ['winner']);
+  assert.deepEqual(log, [['remove', 'second']]);
+  assert.deepEqual(roleHolder.value.championIds, ['winner']);
 });
 test('rejects a role that grants any channel permissions', async () => {
   const { service, guild, actor, log } = fixture({ channelGrant: true });
   assert.match(await service.configure(guild, actor, roleId), /no server or channel permissions/);
-  assert.match(await service.award(guild, 'winner'), /wasn’t awarded/);
+  assert.match(await service.award(guild, ['winner', 'second', 'manual']), /wasn’t awarded/);
   assert.deepEqual(log, []);
 });
 test('if transfer fails, a newly added reward is removed and prior champion remains recorded', async () => {
   const { service, guild, log, roleHolder } = fixture({ failRemove: true });
-  assert.match(await service.award(guild, 'winner'), /may not have completed/);
-  assert.deepEqual(log, [['add', 'winner'], ['remove', 'winner']]);
+  assert.match(await service.award(guild, ['winner', 'second', 'manual']), /may not have completed/);
+  assert.deepEqual(log, [['add', 'winner'], ['add', 'second'], ['remove', 'second'], ['remove', 'winner']]);
   assert.equal(roleHolder.value.championId, 'old');
 });

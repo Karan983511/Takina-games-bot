@@ -53,9 +53,9 @@ export default {
                   '`.gamenight status` — Check the current score',
                   '`.gamenight start` — Play 3 different games picked from 10 (Manage Server)',
                   '`.gamenight stop` — End the event early (Manage Server)',
-                  '`.gamenight role ROLE_ID` — Choose the role awarded to a sole winner (Manage Roles)',
+                  '`.gamenight role ROLE_ID` — Choose the role awarded to everyone tied for first (Manage Roles)',
                   '`.gamenight role off` — Turn off future Champion awards (Manage Roles)',
-                  'Rounds advance automatically. A tied night does not move the Champion role.',
+                  'Everyone can answer every round. Each correct answer earns a point; rounds advance automatically.',
                 ].join('\n'),
               },
               {
@@ -438,6 +438,6 @@ export default {
     }
 
     // ── Forward to game scheduler ─────────────────────────────────────────────
-    if (!await client.gameNight?.answer(message)) await client.scheduler.handleMessage(message);
+    await client.scheduler.handleMessage(message);
   },
 };

@@ -124,6 +124,14 @@ export class ConfigService {
     return this._cache.get(guildId);
   }
 
+  getGamesOverview(guildId) {
+    const cfg = this._cache.get(guildId) ?? defaultConfig(guildId);
+    return {
+      enabled: cfg.enabled,
+      enabledCount: Object.values(cfg.games).filter(Boolean).length,
+    };
+  }
+
   set(guildId, updates) {
     const current = this.get(guildId);
     const updated  = { ...current, ...updates };

@@ -122,6 +122,10 @@ The bot will refuse to start if `DISCORD_TOKEN`, `CLIENT_ID`, or `MONGODB_URI` a
 
 ---
 
+## ⚙️ Setup Dashboard (`.setup`)
+
+Members with **Manage Server** can type `.setup` (or `.bsetup`) to post a dashboard everyone in the channel can see. It shows games, the Booster Manager, and a database connection indicator. The buttons open private admin controls; the overview never shows database credentials or member data. `/setup` and `/bsetup` still work normally.
+
 ## ⚙️ Games Configuration (`/setup`)
 
 `/setup` opens a button/panel-based dashboard (no subcommands to memorize). You need **Manage Server** permission to use it. From the panel you can:

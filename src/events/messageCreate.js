@@ -38,15 +38,26 @@ export default {
     if (isSetupDashboardCommand(lower)) return postSetupDashboard(message, client);
     if (await client.gameNight?.command(message)) return;
 
-    // ── .help ─────────────────────────────────────────────────────────────────
-    if (lower === '.help') {
+    // ── .help / .type ─────────────────────────────────────────────────────────────────
+    if (lower === '.help' || lower === '.type') {
       return message.channel.send({
         embeds: [
           new EmbedBuilder()
             .setColor(0xF47FFF)
             .setTitle('📖 Bot Help')
-            .setDescription('Here\'s everything this bot can do.')
+            .setDescription('Commands for games, Game Night, and custom booster roles.')
             .addFields(
+              {
+                name: '🎮 Game Night',
+                value: [
+                  '`.gamenight status` — Check the current score',
+                  '`.gamenight start` — Play 3 different games picked from 10 (Manage Server)',
+                  '`.gamenight stop` — End the event early (Manage Server)',
+                  '`.gamenight role ROLE_ID` — Choose the role awarded to a sole winner (Manage Roles)',
+                  '`.gamenight role off` — Turn off future Champion awards (Manage Roles)',
+                  'Rounds advance automatically. A tied night does not move the Champion role.',
+                ].join('\n'),
+              },
               {
                 name: '🎨 Custom Role Commands',
                 value: [
@@ -66,7 +77,11 @@ export default {
               },
               {
                 name: '⚙️ Admin',
-                value: '`/bsetup` — Configure the booster role system (features, boundaries, logging, rotation, eligibility role, link roles)',
+                value: [
+                  '`.setup` or `.bsetup` — Post the shared setup dashboard',
+                  '`/setup` — Configure regular games, channels, timing, and rewards',
+                  '`/bsetup` — Configure custom booster roles, eligibility, rotation, and logs',
+                ].join('\n'),
               },
             )
             .setFooter({ text: 'Custom roles are available to eligible members only.' }),

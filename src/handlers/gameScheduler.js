@@ -1,13 +1,14 @@
 import { ChannelType, EmbedBuilder } from 'discord.js';
 import { ALL_GAMES, TEXT_GAMES, BUTTON_GAMES, pickRandomGame, shouldGiveRole, grantRewardRole } from '../games/index.js';
 
+import { createRegularGameMessages } from '../services/regularGameMessages.js';
 import { createQuestionFeeds } from '../services/questionFeeds.js';
 
 const GAME_END_COOLDOWN  = 5 * 60 * 1000;  // 5 minutes between games
 const ACTIVITY_WINDOW_MS = 30 * 60 * 1000; // channel "active" window
 
 export class GameScheduler {
-  constructor(client) {
+  constructor(client, { gameMessages = createRegularGameMessages() } = {}) {
     this.client      = client;
     this.questionFeeds = createQuestionFeeds({
       onState: (key, available) => {
@@ -19,7 +20,7 @@ export class GameScheduler {
     this.pendingChannels = new Map();
     this.active      = new Map(); // guildId -> active game state
     this.cooldowns   = new Map(); // guildId -> cooldown timeout handle
-    this.msgRefQueue = new Map(); // guildId -> [{ channelId, messageId, replyIds }, ...]
+    this.gameMessages = gameMessages;
   }
 
   startGuild(guildId) {
@@ -111,27 +112,6 @@ export class GameScheduler {
     const guild = this.client.guilds.cache.get(guildId);
     if (!guild) return;
 
-    // ── Delete oldest game message once 2 newer ones have appeared ───────────
-    const queue = this.msgRefQueue.get(guildId) ?? [];
-    if (queue.length >= 2) {
-      const oldest = queue.shift();
-      // Fire-and-forget: don't await deletion so the new game sends immediately
-      (async () => {
-        try {
-          const prevCh = guild.channels.cache.get(oldest.channelId);
-          if (prevCh) {
-            const prevMsg = await prevCh.messages.fetch(oldest.messageId).catch(() => null);
-            if (prevMsg) await prevMsg.delete().catch(() => {});
-            // Also delete any tracked reply messages (WYR results, etc.)
-            for (const rid of (oldest.replyIds ?? [])) {
-              const rMsg = await prevCh.messages.fetch(rid).catch(() => null);
-              if (rMsg) await rMsg.delete().catch(() => {});
-            }
-          }
-        } catch { /* ignore — message already deleted or missing */ }
-      })();
-    }
-
     const cfg     = this.client.config.get(guildId);
     const enabled = this.client.config.enabledGames(guildId);
     if (!enabled.length) return;
@@ -167,9 +147,6 @@ export class GameScheduler {
       this.pendingChannels.delete(guildId);
     }
 
-    queue.push({ channelId: channel.id, messageId: msg.id, replyIds: [] });
-    this.msgRefQueue.set(guildId, queue);
-
     const timeoutMs = (cfg.gameTimeoutSeconds ?? 30) * 1000;
 
     const state = {
@@ -182,6 +159,7 @@ export class GameScheduler {
       replyMessageId: null,
     };
     this.active.set(guildId, state);
+    state.messageTracked = this.gameMessages.posted(guild, channel, msg, this.client.user?.id);
 
     const timeoutHandle = setTimeout(() => this._endGame(guildId, null), timeoutMs);
     state.timeoutHandle = timeoutHandle;
@@ -236,9 +214,8 @@ export class GameScheduler {
         // Send a separate results message and track it for later deletion
         const resultsMsg = await channel.send({ embeds: [def.embed(state.game, true)] }).catch(() => null);
         if (resultsMsg) {
-          const queue = this.msgRefQueue.get(guildId) ?? [];
-          const ref = queue.find(r => r.messageId === state.messageId);
-          if (ref) ref.replyIds.push(resultsMsg.id);
+          await state.messageTracked;
+          await this.gameMessages.recordReply(guildId, state.messageId, resultsMsg, this.client.user?.id);
         }
       } catch { /* ignore */ }
       return;

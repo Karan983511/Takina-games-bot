@@ -55,6 +55,7 @@ export default {
                   '`.gamenight stop` — End the event early (Manage Server)',
                   '`.gamenight role ROLE_ID` — Choose the role awarded to everyone tied for first (Manage Roles)',
                   '`.gamenight role off` — Turn off future Champion awards (Manage Roles)',
+                  '`.gamenight duration 24h` or `.gamenight duration 7d` — Set how long future awards last (Manage Roles)',
                   'Everyone can answer every round. Each correct answer earns a point; rounds advance automatically.',
                 ].join('\n'),
               },

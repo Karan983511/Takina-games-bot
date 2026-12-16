@@ -18,6 +18,6 @@ test('both .help and .type show Game Night, Champion rewards, and existing comma
   const fields = sent[0].fields.map(({value}) => value).join('\n');
   for (const command of [
     '.gamenight start', '.gamenight status', '.gamenight stop', '.gamenight role ROLE_ID',
-    '.gamenight role off', '.role setup', '.loot', '.setup', '.bsetup', '/setup', '/bsetup',
+    '.gamenight role off', '.gamenight duration 24h', '.role setup', '.loot', '.setup', '.bsetup', '/setup', '/bsetup',
   ]) assert.ok(fields.includes('`' + command + '`'), command);
 });

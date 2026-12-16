@@ -3,7 +3,7 @@ import { isAdmin } from '../booster/utils/validators.js';
 import { nightEmbed, pickNightRounds } from '../games/nightGames.js';
 import { createChampionService } from '../services/gameNightChampion.js';
 
-const COMMAND = /^\.gamenight(?:\s+(start|status|stop|role)(?:\s+(.+))?)?$/i;
+const COMMAND = /^\.gamenight(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
 const ANSWER_TIME = 45;
 const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
@@ -24,6 +24,10 @@ export class GameNight {
     this.champion = champion;
   }
 
+  startChampionExpiry() {
+    this.champion.start(this.client);
+  }
+
   hasSession(guildId) {
     return this.sessions.has(guildId);
   }
@@ -34,7 +38,7 @@ export class GameNight {
 
   async command(message) {
     const match = message.content.trim().match(COMMAND);
-    if (!match || (match[2] && match[1]?.toLowerCase() !== 'role')) return false;
+    if (!match || (match[2] && !['role', 'duration'].includes(match[1]?.toLowerCase()))) return false;
     const say = (content) => message.channel.send({ content, allowedMentions: NO_PINGS }).catch(() => {});
     const action = match[1]?.toLowerCase();
     const guildId = message.guild.id;
@@ -44,10 +48,13 @@ export class GameNight {
       await say(!current ? 'No Game Night is running.' :
         current.channel.id !== message.channel.id ? 'A Game Night is already running in another channel.' :
         `Game Night · Round ${current.index + 1}/${current.rounds.length}\n${this.scoreboard(current)}`);
-    } else if (action === 'role') {
+    } else if (action === 'role' || action === 'duration') {
       if (current) await say('End the current Game Night before changing its reward role.');
       else {
-        try { await say(await this.champion.configure(message.guild, message.member, match[2]?.trim() ?? '')); }
+        try {
+          const method = action === 'role' ? 'configure' : 'setDuration';
+          await say(await this.champion[method](message.guild, message.member, match[2]?.trim() ?? ''));
+        }
         catch { await say('Could not save the Game Night reward settings.'); }
       }
     } else if (!action) {

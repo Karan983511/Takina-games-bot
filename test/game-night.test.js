@@ -46,7 +46,7 @@ function mockSetup({ rounds = testRounds } = {}) {
     setTimer: (fn) => { timers.set(++next, fn); return next; },
     clearTimer: (id) => timers.delete(id),
     chooseRounds: () => rounds,
-    champion: { award: async (_guild, id) => { awards.push(id); return 'Champion role awarded.'; } },
+    champion: { setDuration: async (_guild, _member, duration) => `Duration: ${duration}`, award: async (_guild, id) => { awards.push(id); return 'Champion role awarded.'; } },
   });
   const msg = (content, opts = {}) => ({
     content, channel: opts.channel ?? channel, guild, author: { id: opts.author ?? '111', bot: false },
@@ -158,4 +158,13 @@ test('no points means no champion award', async () => {
   for (let i = 0; i < 5; i++) await tick();
   assert.match(sent.at(-1).content, /No winner tonight/);
   assert.deepEqual(awards, []);
+});
+
+test('the duration command routes through messageCreate to the Champion service', async () => {
+  const { client, msg, sent } = mockSetup();
+  await messageCreate.execute(msg('.gamenight duration 7d'), client);
+  assert.equal(sent.at(-1).content, 'Duration: 7d');
+  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.gamenight duration 24h'), client);
+  assert.match(sent.at(-1).content, /End the current Game Night/);
 });

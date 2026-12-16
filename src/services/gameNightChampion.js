@@ -1,9 +1,16 @@
 import mongoose from 'mongoose';
 import { PermissionFlagsBits } from 'discord.js';
 
+const leaseSchema = new mongoose.Schema({
+  roleId: { type: String, required: true }, userId: { type: String, required: true },
+  expiresAt: { type: Date, required: true },
+}, { _id: false });
+
 const schema = new mongoose.Schema({
   guildId: { type: String, required: true, unique: true },
-  roleId: { type: String, required: true },
+  roleId: { type: String, default: null },
+  durationMs: { type: Number, default: null },
+  timedAwards: { type: [leaseSchema], default: undefined },
   championId: { type: String, default: null }, // Legacy single-winner setting.
   championIds: { type: [String], default: undefined },
 }, { timestamps: true });
@@ -17,14 +24,86 @@ function usableRole(guild, role) {
     ![...guild.channels.cache.values()].some(channel => (channel.permissionOverwrites?.cache.get(role.id)?.allow.bitfield ?? 0n) !== 0n));
 }
 
-export function createChampionService({ model = ChampionConfig } = {}) {
+const units = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+const formatDuration = (ms) => {
+  if (!ms) return 'until the next Game Night has a winner';
+  const unit = ['d', 'h', 'm'].find(key => ms % units[key] === 0) ?? 'm';
+  return `${ms / units[unit]}${unit}`;
+};
+const usage = 'Use `.gamenight duration 24h`, `.gamenight duration 7d`, or `.gamenight duration next`. Allowed range: 1m to 30d.';
+
+export function createChampionService({ model = ChampionConfig, now = Date.now, setIntervalFn = setInterval } = {}) {
+  const running = new Map();
+  let interval;
+  let sweeping = false;
+  const serial = (guildId, work) => {
+    const next = (running.get(guildId) ?? Promise.resolve()).catch(() => {}).then(work);
+    running.set(guildId, next);
+    return next.finally(() => { if (running.get(guildId) === next) running.delete(guildId); });
+  };
+  const find = guildId => model.findOne({ guildId }).lean();
+  const getMember = (guild, id) => guild.members.fetch({ user: id, force: true }).catch(err => {
+    if (err?.code === 10007) return null;
+    throw err;
+  });
+
+  async function setDuration(guild, actor, input) {
+    if (!actor?.permissions?.has(PermissionFlagsBits.ManageRoles)) return 'You need Manage Roles to set the Champion duration.';
+    if (!input) return `Champion role lasts ${formatDuration((await find(guild.id))?.durationMs)}. ${usage}`;
+    const value = input.toLowerCase();
+    const match = /^(\d{1,5})([mhd])$/.exec(value);
+    const durationMs = value === 'next' ? null : match ? Number(match[1]) * units[match[2]] : 0;
+    if (durationMs !== null && (durationMs < units.m || durationMs > 30 * units.d)) return usage;
+    await model.updateOne({ guildId: guild.id }, { $set: { durationMs } }, { upsert: true });
+    return `Future Champion awards last ${formatDuration(durationMs)}. Existing timed awards keep their end times.`;
+  }
+
+  async function expire(guild) {
+    const current = await find(guild.id);
+    const times = current?.timedAwards ?? [];
+    for (const lease of times) {
+      if (+new Date(lease.expiresAt) > now()) continue;
+      try {
+        const role = guild.roles.cache.get(lease.roleId);
+        if (role) {
+          // Don't touch a role that no longer matches the cosmetic-only rules.
+          if (!usableRole(guild, role)) continue;
+          const member = await getMember(guild, lease.userId);
+          if (member?.roles.cache.has(role.id)) await member.roles.remove(role, 'Game Night Champion award expired');
+        }
+        await model.updateOne({ guildId: guild.id }, { $pull: {
+          timedAwards: { roleId: lease.roleId, userId: lease.userId, expiresAt: lease.expiresAt },
+        } });
+      } catch (error) {
+        console.warn('[GameNight] Could not expire a Champion role; will retry.', error.code ?? error.name);
+      }
+    }
+  }
+
+  function start(client) {
+    if (interval) return;
+    const sweep = async () => {
+      if (sweeping || client.isReady?.() === false) return;
+      sweeping = true;
+      try {
+        for (const guild of client.guilds.cache.values()) {
+          if (guild.available === false) continue;
+          await serial(guild.id, () => expire(guild)).catch(() => console.warn('[GameNight] Champion expiry check failed; will retry.'));
+        }
+      } finally { sweeping = false; }
+    };
+    interval = setIntervalFn(() => void sweep(), 30_000);
+    interval?.unref?.();
+    void sweep();
+  }
+
   async function configure(guild, actor, input) {
     if (!actor?.permissions?.has(PermissionFlagsBits.ManageRoles)) {
       return 'You need Manage Roles to choose the Game Night reward.';
     }
     if (input.toLowerCase() === 'off') {
-      await model.deleteOne({ guildId: guild.id });
-      return 'Automatic Champion awards are off. No member roles were changed.';
+      await model.updateOne({ guildId: guild.id }, { $set: { roleId: null, championIds: [], championId: null } });
+      return 'New Champion awards are off. Existing timed awards still expire as scheduled.';
     }
     const id = input.match(/^(?:<@&(\d{17,20})>|(\d{17,20}))$/)?.slice(1).find(Boolean);
     if (!id) return 'Use `.gamenight role ROLE_ID` with the ID of a cosmetic role, or `.gamenight role off`.';
@@ -35,7 +114,7 @@ export function createChampionService({ model = ChampionConfig } = {}) {
     if (actor.id !== guild.ownerId && (actor.roles?.highest?.comparePositionTo(role) ?? 0) <= 0) {
       return 'Choose a role below your highest role.';
     }
-    const current = await model.findOne({ guildId: guild.id }).lean();
+    const current = await find(guild.id);
     if (current?.roleId !== id) {
       await model.updateOne({ guildId: guild.id }, { $set: { roleId: id, championId: null, championIds: [] } }, { upsert: true });
     }
@@ -43,8 +122,8 @@ export function createChampionService({ model = ChampionConfig } = {}) {
   }
 
   async function award(guild, winnerIds) {
-    const current = await model.findOne({ guildId: guild.id }).lean();
-    if (!current || !winnerIds.length) return '';
+    const current = await find(guild.id);
+    if (!current?.roleId || !winnerIds.length) return '';
     const role = guild.roles.cache.get(current.roleId);
     if (!usableRole(guild, role)) return 'Champion role wasn’t awarded: check the role, Takina’s permissions, and its position.';
 
@@ -52,10 +131,9 @@ export function createChampionService({ model = ChampionConfig } = {}) {
     const eligible = new Map();
     const added = [];
     const removed = [];
-    const fetchMember = (id) => guild.members.fetch({ user: id, force: true }).catch(err => {
-      if (err?.code === 10007) return null; // Member left the server.
-      throw err;
-    });
+    const leases = new Map((current.timedAwards ?? []).map(entry => [`${entry.roleId}:${entry.userId}`, entry]));
+    const duration = current.durationMs;
+    const fetchMember = id => getMember(guild, id);
 
     try {
       for (const id of new Set(winnerIds)) {
@@ -67,11 +145,20 @@ export function createChampionService({ model = ChampionConfig } = {}) {
       // Track only roles the bot awarded or already tracked, not manual assignments.
       const tracked = [];
       for (const [id, member] of eligible) {
-        if (!member.roles.cache.has(role.id)) {
+        const key = `${role.id}:${id}`;
+        const hasRole = member.roles.cache.has(role.id);
+        // Never start a timer for a member whose role was manually assigned.
+        if (hasRole && !previousIds.has(id) && !leases.has(key)) continue;
+        if (!hasRole) {
           await member.roles.add(role, 'Game Night champion');
           added.push(member);
+        }
+        if (duration) {
+          leases.set(key, { roleId: role.id, userId: id, expiresAt: new Date(now() + duration) });
+        } else if (!leases.has(key)) {
           tracked.push(id);
-        } else if (previousIds.has(id)) tracked.push(id);
+        }
+
       }
       for (const id of previousIds) {
         if (eligible.has(id)) continue;
@@ -86,7 +173,7 @@ export function createChampionService({ model = ChampionConfig } = {}) {
           guildId: guild.id, roleId: role.id, championId: current.championId ?? null,
           championIds: current.championIds ?? { $exists: false },
         },
-        { $set: { championIds: tracked, championId: tracked[0] ?? null } },
+        { $set: { championIds: tracked, championId: tracked[0] ?? null, timedAwards: [...leases.values()] } },
       );
       if (update.matchedCount !== 1) throw new Error('Champion configuration changed');
       return `Champion role: <@&${role.id}>.${eligible.size < new Set(winnerIds).size ? ' Winners who left the server could not receive it.' : ''}`;
@@ -101,5 +188,11 @@ export function createChampionService({ model = ChampionConfig } = {}) {
     }
   }
 
-  return { configure, award };
+  return {
+    configure: (guild, actor, input) => serial(guild.id, () => configure(guild, actor, input)),
+    setDuration: (guild, actor, input) => serial(guild.id, () => setDuration(guild, actor, input)),
+    award: (guild, ids) => serial(guild.id, () => award(guild, ids)),
+    expire: guild => serial(guild.id, () => expire(guild)),
+    start,
+  };
 }

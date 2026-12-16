@@ -39,6 +39,7 @@ export default {
 
     // Start game schedulers for every guild
     client.scheduler.startAll();
+    client.gameNight?.startChampionExpiry();
 
     console.log(`[Takina Games] \u2705 Ready!`);
   },

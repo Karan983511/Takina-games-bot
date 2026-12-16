@@ -31,7 +31,7 @@ export function nightPanel(config, reward, note) {
     content: note ?? null, embeds: [embed],
     components: [
       row(new ChannelSelectMenuBuilder().setCustomId(id('channel')).setPlaceholder('Choose the event channel').addChannelTypes(ChannelType.GuildText)),
-      row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the mentionable pink ping role')),
+      row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the mentionable ping role')),
       row(new RoleSelectMenuBuilder().setCustomId(id('champion')).setPlaceholder('Choose the cosmetic Champion role')),
       row(button('schedule', 'Set day & time'), button('toggle', config.enabled ? 'Disable weekly start' : 'Enable weekly start', config.enabled ? ButtonStyle.Danger : ButtonStyle.Success), button('clearPing', 'Clear ping')),
       row(button('duration', 'Champion duration'), button('clearChampion', 'Turn off awards')),

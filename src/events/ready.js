@@ -1,4 +1,5 @@
 import { Events, ActivityType } from 'discord.js';
+import { sweepStartupGameHistory } from '../services/startupGameHistory.js';
 import { registerCommands } from '../handlers/commandLoader.js';
 import { runStartupEmojiSweep } from '../booster/services/emojiCleanupService.js';
 import { runGraceExpirySweep } from '../booster/services/cleanupService.js';
@@ -39,6 +40,8 @@ export default {
 
     // Start game schedulers for every guild
     client.scheduler.startAll();
+    // Separate from the old, in-memory game-post cleanup. Disabled unless explicitly configured.
+    void sweepStartupGameHistory(client).catch(error => console.warn('[GameHistory] Startup scan stopped.', error.code ?? error.name));
     client.gameNight?.startChampionExpiry();
 
     console.log(`[Takina Games] \u2705 Ready!`);

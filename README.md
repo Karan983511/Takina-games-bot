@@ -31,6 +31,8 @@ Trivia can use [Open Trivia DB](https://opentdb.com/api_config.php) ([CC BY-SA 4
 
 Takina remembers regular auto-game posts while it is running. Before the next regular game, if it already remembers two, it attempts to delete the oldest and any tracked Would You Rather results from the original channel. A restart clears the in-memory list without deleting posts or scanning history. Game Night posts are separate.
 
+Optional startup scan: set `GAME_HISTORY_STARTUP=preview` to count matching regular-game posts without deleting them, or `GAME_HISTORY_STARTUP=delete` to remove them after each restart. The default is preview; set `GAME_HISTORY_STARTUP=off` to turn the scan off. This separate scan is limited to accessible text channels in the configured `GUILD_ID` and only matches old, unpinned regular games authored by Takina with known game titles and footers. It ignores member messages, Game Night, pinned posts, and anything posted after startup. It runs in the background, one history page at a time, and reports counts in Railway logs. The original two-post behavior during play is unchanged.
+
 ### Game Night
 
 Open `.setup` → **Manage Game Night** for the weekly day, time zone, event channel, optional ping role, Champion role and duration. Enable weekly start only when ready. Scheduled starts ping only the selected notification role; manual starts don’t ping. For a bot-only ping, keep the role unmentionable and allow the role-mention permission for Takina in that event channel only. A successful night posts congratulations in the event channel.

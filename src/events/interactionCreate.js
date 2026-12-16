@@ -6,6 +6,7 @@ import {
   StringSelectMenuOptionBuilder,
   MessageFlags,
 } from 'discord.js';
+import { handleSetupDashboardButton } from '../handlers/setupDashboard.js';
 
 function getRoleEmoji(role) {
   if (role.unicodeEmoji) return role.unicodeEmoji;
@@ -32,6 +33,10 @@ export default {
     }
 
     const customId = interaction.customId;
+
+    if (customId?.startsWith('takina_dashboard_')) {
+      return handleSetupDashboardButton(interaction, client);
+    }
 
     // ── /bsetup dashboard interactions ─────────────────────────────────────────
     if (customId?.startsWith('bsetup_')) {

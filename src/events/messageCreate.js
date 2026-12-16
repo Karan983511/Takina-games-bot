@@ -11,6 +11,7 @@ import BoosterRole from '../booster/models/BoosterRole.js';
 import BoosterSettings from '../booster/models/BoosterSettings.js';
 import { buildRoleListPayload } from '../booster/utils/roleListBuilder.js';
 import { isBooster, isAdmin } from '../booster/utils/validators.js';
+import { postSetupDashboard } from '../handlers/setupDashboard.js';
 
 function getRoleEmoji(role) {
   if (role.unicodeEmoji) return role.unicodeEmoji;
@@ -33,6 +34,8 @@ export default {
 
     const content = message.content.trim();
     const lower   = content.toLowerCase();
+
+    if (lower === '!setup') return postSetupDashboard(message, client);
 
     // ── .help ─────────────────────────────────────────────────────────────────
     if (lower === '.help') {

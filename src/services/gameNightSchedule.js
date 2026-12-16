@@ -46,9 +46,10 @@ export function canHostNight(guild, channel) {
   ]));
 }
 
-export function canPingNight(guild, role) {
-  // Require an explicitly mentionable notification role. Never change it or ping @everyone.
-  return Boolean(role && role.id !== guild.id && !role.managed && role.mentionable);
+export function canPingNight(guild, role, channel) {
+  if (!role || role.id === guild.id || role.managed) return false;
+  // Discord also permits an unmentionable role if the bot can mention roles in this channel.
+  return role.mentionable || Boolean(channel?.permissionsFor(guild.members.me)?.has(PermissionFlagsBits.MentionEveryone));
 }
 
 export function createNightSchedule({ model = GameNightSchedule, now = () => new Date(), setIntervalFn = setInterval } = {}) {
@@ -76,7 +77,7 @@ export function createNightSchedule({ model = GameNightSchedule, now = () => new
           if (claim.modifiedCount !== 1) continue;
           const pingRole = guild.roles.cache.get(config.pingRoleId);
           await gameNight.startNight(guild, channel, {
-            ...config, pingRoleId: canPingNight(guild, pingRole) ? pingRole.id : null,
+            ...config, pingRoleId: canPingNight(guild, pingRole, channel) ? pingRole.id : null,
           });
         } catch (error) {
           console.warn('[GameNight] Weekly start check failed.', error.code ?? error.name);

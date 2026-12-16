@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ChannelType } from 'discord.js';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { parseWeekly, weeklySlot, canPingNight, createNightSchedule } from '../src/services/gameNightSchedule.js';
 
 const local = parseWeekly('Saturday', '20:00', 'Asia/Kolkata');
@@ -48,4 +48,17 @@ test('weekly starts wait for a free channel and claim the slot only once across 
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1].id, 'main');
   assert.equal(calls[0][2].pingRoleId, 'pink');
+});
+
+test('an unmentionable ping role needs Takina’s mention permission in the selected channel', () => {
+  const guild = { id: 'guild', members: { me: { id: 'takina' } } };
+  const role = { id: 'notification', mentionable: false };
+  const channel = permitted => ({ permissionsFor: member => {
+    assert.equal(member.id, 'takina');
+    return { has: permission => permitted && permission === PermissionFlagsBits.MentionEveryone };
+  } });
+  assert.equal(canPingNight(guild, role, channel(false)), false);
+  assert.equal(canPingNight(guild, role, channel(true)), true);
+  assert.equal(canPingNight(guild, { id: 'guild', mentionable: false }, channel(true)), false);
+  assert.equal(canPingNight(guild, { ...role, managed: true }, channel(true)), false);
 });

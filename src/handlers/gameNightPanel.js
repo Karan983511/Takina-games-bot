@@ -31,7 +31,7 @@ export function nightPanel(config, reward, note) {
     content: note ?? null, embeds: [embed],
     components: [
       row(new ChannelSelectMenuBuilder().setCustomId(id('channel')).setPlaceholder('Choose the event channel').addChannelTypes(ChannelType.GuildText)),
-      row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the mentionable ping role')),
+      row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the ping role')),
       row(new RoleSelectMenuBuilder().setCustomId(id('champion')).setPlaceholder('Choose the cosmetic Champion role')),
       row(button('schedule', 'Set day & time'), button('toggle', config.enabled ? 'Disable weekly start' : 'Enable weekly start', config.enabled ? ButtonStyle.Danger : ButtonStyle.Success), button('clearPing', 'Clear ping')),
       row(button('duration', 'Champion duration'), button('clearChampion', 'Turn off awards')),
@@ -83,7 +83,10 @@ export async function manageGameNight(interaction, client, action = 'open') {
     }
     if (action === 'ping' && interaction.isRoleSelectMenu()) {
       const role = guild.roles.cache.get(interaction.values[0]);
-      if (!canPingNight(guild, role)) return done('Choose a mentionable notification role, not @everyone or a bot-managed role.');
+      if (!role || role.id === guild.id || role.managed) return done('Choose a regular server role, not @everyone or a bot-managed role.');
+      if (!canPingNight(guild, role, guild.channels.cache.get(cfg.channelId))) {
+        return done('For a private ping role, choose the event channel first and grant Takina the role-mention permission in that channel.');
+      }
       const reward = await game.champion.settings(guild.id);
       if (reward.roleId === role.id) return done('Choose a separate ping role, not the Champion role.');
       await game.weekly.save(guild.id, { pingRoleId: role.id, enabled: false });
@@ -98,8 +101,8 @@ export async function manageGameNight(interaction, client, action = 'open') {
         if (!cfg.weekday || !cfg.time || !cfg.timeZone || !canHostNight(guild, guild.channels.cache.get(cfg.channelId))) {
           return done('Set the day, time, and event channel first.');
         }
-        if (cfg.pingRoleId && !canPingNight(guild, guild.roles.cache.get(cfg.pingRoleId))) {
-          return done('Choose an available mentionable ping role or clear it first.');
+        if (cfg.pingRoleId && !canPingNight(guild, guild.roles.cache.get(cfg.pingRoleId), guild.channels.cache.get(cfg.channelId))) {
+          return done('Make sure Takina can mention the selected role in this channel, or clear the ping role.');
         }
       }
       await game.weekly.save(guild.id, { enabled: !cfg.enabled });

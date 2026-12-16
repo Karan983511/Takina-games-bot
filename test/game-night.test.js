@@ -7,15 +7,21 @@ import messageCreate from '../src/events/messageCreate.js';
 import interactionCreate from '../src/events/interactionCreate.js';
 
 const admin = new PermissionsBitField(PermissionFlagsBits.ManageGuild);
-function mockSetup() {
+const testRounds = [
+  { id: 'emoji', title: 'Emoji Decoder', prompt: 'Guess an emoji.', solution: 'Batman', answers: ['batman'] },
+  { id: 'typing', title: 'Type It Back', prompt: 'Type two words.', solution: 'maple trophy', answers: ['mapletrophy'] },
+  { id: 'odd', title: 'Odd One Out', prompt: 'Pick the odd item.', choices: ['Apple', 'Mango', 'Violin', 'Pear'], correctIndex: 2, solution: 'Violin' },
+];
+function mockSetup({ rounds = testRounds } = {}) {
   const sent = [];
+  const awards = [];
   const timers = new Map();
   let next = 0;
   const makeChannel = (id) => ({
     id, type: ChannelType.GuildText, permissionsFor: () => ({ has: () => true }),
     async send(payload) {
       sent.push({ ...payload, channel: id });
-      return { id: String(sent.length), edit: async () => {} };
+      return { id: String(sent.length), edit: async (value) => { sent.push({ ...value, edited: true }); } };
     },
   });
   const channel = makeChannel('event');
@@ -27,6 +33,8 @@ function mockSetup() {
   client.gameNight = new GameNight(client, {
     setTimer: (fn) => { timers.set(++next, fn); return next; },
     clearTimer: (id) => timers.delete(id),
+    chooseRounds: () => rounds,
+    champion: { award: async (_guild, id) => { awards.push(id); return 'Champion role awarded.'; } },
   });
   const msg = (content, opts = {}) => ({
     content, channel: opts.channel ?? channel, guild, author: { id: opts.author ?? '111', bot: false },
@@ -37,20 +45,20 @@ function mockSetup() {
     timers.delete(id);
     await callback();
   };
-  return { sent, timers, channel, other, guild, client, msg, tick };
+  return { sent, awards, timers, channel, other, guild, client, msg, tick };
 }
 
 test('three live entry-point rounds award one point each and leave regular config alone', async () => {
-  const { sent, client, msg, tick, other } = mockSetup();
+  const { sent, awards, client, msg, tick, other } = mockSetup();
   await messageCreate.execute(msg('.gamenight start'), client);
   let s = client.gameNight.sessions.get('guild');
   assert.match(sent[0].content, /Round 1\/3/);
-  assert.equal(await client.gameNight.answer(msg(String(s.round.game.answer), { channel: other })), false);
-  await client.gameNight.answer(msg(String(s.round.game.answer)));
+  assert.equal(await client.gameNight.answer(msg(s.round.game.solution, { channel: other })), false);
+  await client.gameNight.answer(msg(s.round.game.solution));
   await tick();
   s = client.gameNight.sessions.get('guild');
   assert.match(sent.at(-1).content, /Round 2\/3/);
-  await client.gameNight.answer(msg(s.round.game.answer, { author: '222' }));
+  await client.gameNight.answer(msg(s.round.game.solution, { author: '222' }));
   await tick();
   const round = s.round;
   const interaction = (id) => ({
@@ -63,6 +71,7 @@ test('three live entry-point rounds award one point each and leave regular confi
   assert.equal(s.scores.get('111'), 2);
   assert.equal(s.scores.get('222'), 1);
   assert.equal(s.scores.has('333'), false);
+  assert.deepEqual(awards, ['111']);
   assert.match(sent.at(-1).content, /Champion: <@111>/);
   assert.deepEqual(sent.at(-1).allowedMentions.parse, []);
   assert.equal(client.gameNight.hasSession('guild'), false);
@@ -112,18 +121,28 @@ test('regular scheduling retries when the only eligible channel is hosting Game 
 });
 
 
-test('Game Night preloads and can use an online trivia question without touching regular settings', async () => {
-  const { client, msg, tick, sent } = mockSetup();
-  const requests = [];
-  client.scheduler.questionFeeds = {
-    refill: async (key) => { requests.push(key); },
-    take: (key) => key === 'trivia' ? { question: 'Which answer matches?', correct: 'One', wrong: ['Two', 'Three', 'Four'] } : undefined,
-  };
+test('Memory Flash refuses early answers and hides the code before opening scoring', async () => {
+  const memory = { id: 'memory', title: 'Memory Flash', reveal: 'Memorize: 21354', prompt: 'The code is hidden.', solution: '21354', answers: ['21354'] };
+  const { client, msg, tick, sent } = mockSetup({ rounds: [memory, ...testRounds.slice(0, 2)] });
   await messageCreate.execute(msg('.gamenight start'), client);
-  assert.deepEqual(requests, ['trivia']);
+  const session = client.gameNight.sessions.get('guild');
+  assert.match(sent.at(-1).embeds[0].toJSON().description, /21354/);
+  assert.equal(await client.gameNight.answer(msg('21354')), false);
+  assert.equal(session.scores.size, 0);
+  await tick();
+  assert.doesNotMatch(sent.at(-1).embeds[0].toJSON().description, /21354/);
+  assert.equal(await client.gameNight.answer(msg('21354')), true);
+  assert.equal(session.scores.get('111'), 1);
+});
+
+test('a tie does not move the Champion role', async () => {
+  const { client, msg, tick, awards, sent } = mockSetup();
+  await messageCreate.execute(msg('.gamenight start'), client);
+  await client.gameNight.answer(msg(testRounds[0].solution, { author: '111' }));
+  await tick();
+  await client.gameNight.answer(msg(testRounds[1].solution, { author: '222' }));
   await tick();
   await tick();
-  await tick();
-  await tick();
-  assert.match(sent.at(-1).embeds[0].toJSON().description, /Open Trivia DB/);
+  assert.match(sent.at(-1).content, /Tied for first/);
+  assert.deepEqual(awards, []);
 });

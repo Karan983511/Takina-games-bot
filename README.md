@@ -1,5 +1,7 @@
 # 🎮 Takina Games Bot
 
+For the short version, see [Railway setup, a bot walkthrough, and the private-server test checklist](docs/run-and-test.md).
+
 A Discord bot with two modules:
 
 - **🎲 Games** — automatically drops fun mini-games into active channels every few minutes, with a reward-role loot system.
@@ -114,6 +116,9 @@ LOG_LEVEL=info
 ```
 
 ```bash
+# Check configuration without connecting to Discord or MongoDB
+npm run check:setup
+
 # Start the bot
 npm start
 ```

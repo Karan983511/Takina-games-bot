@@ -5,20 +5,12 @@ import { loadCommands } from './handlers/commandLoader.js';
 import { loadEvents } from './handlers/eventLoader.js';
 import { GameScheduler } from './handlers/gameScheduler.js';
 import { ConfigService } from './services/configService.js';
+import { inspectSetup, printSetupIssues } from './setupConfig.js';
 
 // ─── Validate environment ──────────────────────────────────────────────────────
-if (!process.env.DISCORD_TOKEN) {
-  console.error('[ERROR] DISCORD_TOKEN is missing!');
-  process.exit(1);
-}
-if (!process.env.CLIENT_ID) {
-  console.error('[ERROR] CLIENT_ID is missing!');
-  process.exit(1);
-}
-if (!process.env.MONGODB_URI) {
-  console.error('[ERROR] MONGODB_URI is missing — data will not persist!');
-  process.exit(1);
-}
+const setup = inspectSetup(process.env);
+printSetupIssues(setup);
+if (setup.errors.length) process.exit(1);
 
 // ─── Create client ─────────────────────────────────────────────────────────────
 const client = new Client({
@@ -41,24 +33,35 @@ client.rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
 
 // ─── Boot ──────────────────────────────────────────────────────────────────────
 async function start() {
+  let stage = 'MongoDB connection';
   try {
     console.log('[Takina] Connecting to MongoDB...');
     await client.config.connect();
 
+    stage = 'booster startup';
     console.log('[Takina] Initializing booster module...');
     const { initBooster } = await import('./booster/index.js');
     await initBooster(client);
 
+    stage = 'command loading';
     console.log('[Takina] Loading commands...');
     await loadCommands(client);
 
+    stage = 'event loading';
     console.log('[Takina] Loading events...');
     await loadEvents(client);
 
+    stage = 'Discord login';
     console.log('[Takina] Logging into Discord...');
     await client.login(process.env.DISCORD_TOKEN);
   } catch (err) {
-    console.error('[Takina] Fatal startup error:', err);
+    if (stage === 'MongoDB connection') {
+      console.error('[Takina] MongoDB connection failed. Check the database credentials and network access.');
+    } else if (stage === 'Discord login') {
+      console.error('[Takina] Discord login failed. Check the bot token, the enabled intents, and Discord availability.');
+    } else {
+      console.error(`[Takina] Failed during ${stage}:`, err);
+    }
     process.exit(1);
   }
 }

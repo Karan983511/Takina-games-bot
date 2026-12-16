@@ -118,10 +118,10 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     if (current?.roleId !== id) {
       await model.updateOne({ guildId: guild.id }, { $set: { roleId: id, championId: null, championIds: [] } }, { upsert: true });
     }
-    return `Game Night reward set to <@&${id}>. Everyone tied for first gets it automatically.`;
+    return `Game Night reward set to <@&${id}>. The next Game Night winner gets it automatically.`;
   }
 
-  async function award(guild, winnerIds) {
+  async function award(guild, winnerIds, { exclusive = false } = {}) {
     const current = await find(guild.id);
     if (!current?.roleId || !winnerIds.length) return '';
     const role = guild.roles.cache.get(current.roleId);
@@ -141,7 +141,32 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
         if (member) eligible.set(id, member);
       }
       if (!eligible.size) return 'Champion role wasn’t awarded: no winners are still in the server.';
+      if (exclusive) {
+        // A dedicated reward role is required. Don't revoke roles an admin assigned manually.
+        const members = await guild.members.fetch();
+        for (const member of members.values()) {
+          if (member.roles.cache.has(role.id) && !eligible.has(member.id) && !previousIds.has(member.id) && !leases.has(`${role.id}:${member.id}`)) {
+            return 'Champion role wasn’t transferred: a member holds it outside Game Night. Remove the manual assignment or choose a dedicated role.';
+          }
+        }
+      }
 
+      const removeDisplaced = async () => {
+        const displaced = new Set(previousIds);
+      if (exclusive) {
+        for (const lease of leases.values()) if (lease.roleId === role.id) displaced.add(lease.userId);
+      }
+      for (const id of displaced) {
+        if (eligible.has(id)) continue;
+        const previous = await fetchMember(id);
+        if (previous?.roles.cache.has(role.id)) {
+          await previous.roles.remove(role, 'Game Night champions changed');
+          removed.push(previous);
+        }
+        if (exclusive) leases.delete(`${role.id}:${id}`);
+      }
+      };
+      if (exclusive) await removeDisplaced();
       // Track only roles the bot awarded or already tracked, not manual assignments.
       const tracked = [];
       for (const [id, member] of eligible) {
@@ -160,13 +185,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
         }
 
       }
-      for (const id of previousIds) {
-        if (eligible.has(id)) continue;
-        const previous = await fetchMember(id);
-        if (!previous?.roles.cache.has(role.id)) continue;
-        await previous.roles.remove(role, 'Game Night champions changed');
-        removed.push(previous);
-      }
+      if (!exclusive) await removeDisplaced();
 
       const update = await model.updateOne(
         {
@@ -191,7 +210,11 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
   return {
     configure: (guild, actor, input) => serial(guild.id, () => configure(guild, actor, input)),
     setDuration: (guild, actor, input) => serial(guild.id, () => setDuration(guild, actor, input)),
-    award: (guild, ids) => serial(guild.id, () => award(guild, ids)),
+    award: (guild, ids, options) => serial(guild.id, () => award(guild, ids, options)),
+    settings: async guildId => {
+      const config = await find(guildId);
+      return { roleId: config?.roleId, durationText: formatDuration(config?.durationMs) };
+    },
     expire: guild => serial(guild.id, () => expire(guild)),
     start,
   };

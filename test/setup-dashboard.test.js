@@ -50,11 +50,11 @@ test('.setup posts a public, read-only overview without initializing a database 
   assert.equal(result.flags, undefined);
   assert.deepEqual(result.allowedMentions, { parse: [] });
   const { fields } = result.embeds[0].toJSON();
-  assert.deepEqual(fields.map(({ name }) => name), ['Games', 'Booster Manager', 'Database']);
-  assert.equal(fields[2].value, 'Not connected');
+  assert.deepEqual(fields.map(({ name }) => name), ['Games', 'Booster Manager', 'Game Night', 'Database']);
+  assert.equal(fields[3].value, 'Not connected');
   assert.match(fields[0].value, /8 enabled/);
   assert.deepEqual(result.components[0].toJSON().components.map((b) => b.custom_id), [
-    'takina_dashboard_games', 'takina_dashboard_boosters',
+    'takina_dashboard_games', 'takina_dashboard_boosters', 'takina_dashboard_night',
   ]);
   assert.equal(config._cache.size, 0);
   assert.equal(config._persistTimers.size, 0);
@@ -75,7 +75,7 @@ test('a regular member cannot post or open the admin dashboard', async () => {
   const msg = message(noPermissions);
   await messageCreate.execute(msg, {});
   assert.equal(msg.sent.length, 0);
-  for (const id of ['takina_dashboard_games', 'takina_dashboard_boosters']) {
+  for (const id of ['takina_dashboard_games', 'takina_dashboard_boosters', 'takina_dashboard_night']) {
     const press = button(id, noPermissions);
     await interactionCreate.execute(press, { commands: { get: () => assert.fail('Unauthorized dispatch') } });
     assert.equal(press.replies[0].flags, MessageFlags.Ephemeral);
@@ -107,4 +107,22 @@ test('a permitted booster button opens the real /bsetup menu privately', async (
   assert.equal(press.replies[0].flags, MessageFlags.Ephemeral);
   assert.ok(press.replies[1].components.length);
   assert.match(press.replies[1].embeds[0].toJSON().title, /Booster System/);
+});
+
+test('Manage Game Night opens private controls without enabling or pinging anything', async () => {
+  const press = button('takina_dashboard_night', manageServer);
+  const gameNight = {
+    weekly: { settings: async () => ({}), save: async () => assert.fail('opening must not save') },
+    champion: { settings: async () => ({}) },
+  };
+  await interactionCreate.execute(press, { gameNight });
+  assert.equal(press.replies[0].flags, MessageFlags.Ephemeral);
+  const panel = press.replies[1];
+  assert.equal(panel.embeds[0].toJSON().title, 'Manage Game Night');
+  assert.deepEqual(panel.allowedMentions, { parse: [] });
+  assert.equal(panel.components.length, 5);
+  panel.components.forEach(row => assert.ok(row.toJSON().components.length));
+  const role = button('takina_nightpanel_champion', manageServer);
+  await interactionCreate.execute(role, { gameNight });
+  assert.match(role.replies[0].content, /Manage Roles/);
 });

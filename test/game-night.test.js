@@ -46,6 +46,7 @@ function mockSetup({ rounds = testRounds } = {}) {
     setTimer: (fn) => { timers.set(++next, fn); return next; },
     clearTimer: (id) => timers.delete(id),
     chooseRounds: () => rounds,
+    weekly: { settings: async () => ({}) },
     champion: { setDuration: async (_guild, _member, duration) => `Duration: ${duration}`, award: async (_guild, id) => { awards.push(id); return 'Champion role awarded.'; } },
   });
   const msg = (content, opts = {}) => ({
@@ -85,8 +86,8 @@ test('everyone can answer all three rounds and correct guesses score at timeout 
     assert.equal(s.scores.has('444'), false);
     if (i < 2) await tick();
   }
-  assert.deepEqual(awards, [['111', '222']]);
-  assert.match(sent.at(-1).content, /Co-champions: <@111>, <@222>/);
+  assert.deepEqual(awards, [['111']]);
+  assert.match(sent.at(-1).content, /Congratulations, <@111>!.*Fastest correct/);
   assert.deepEqual(sent.at(-1).allowedMentions.parse, []);
   assert.equal(client.gameNight.hasSession('guild'), false);
 });
@@ -167,4 +168,14 @@ test('the duration command routes through messageCreate to the Champion service'
   await messageCreate.execute(msg('.gamenight start'), client);
   await messageCreate.execute(msg('.gamenight duration 24h'), client);
   assert.match(sent.at(-1).content, /End the current Game Night/);
+});
+
+test('only the configured notification role is pinged by a scheduled start', async () => {
+  const { client, guild, channel, tick, sent } = mockSetup();
+  await client.gameNight.startNight(guild, channel, { pingRoleId: 'pink' });
+  assert.match(sent[0].content, /^<@&pink>/);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ['pink'] });
+  await tick();
+  await tick();
+  assert.deepEqual(sent.at(-1).allowedMentions, { parse: [] });
 });

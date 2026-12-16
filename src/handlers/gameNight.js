@@ -1,6 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags } from 'discord.js';
 import { isAdmin } from '../booster/utils/validators.js';
 import { nightEmbed, pickNightRounds } from '../games/nightGames.js';
+import { createNightSchedule } from '../services/gameNightSchedule.js';
 import { createChampionService } from '../services/gameNightChampion.js';
 
 const COMMAND = /^\.gamenight(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
@@ -15,17 +16,20 @@ export function isGameNightButton(customId) {
 }
 
 export class GameNight {
-  constructor(client, { setTimer = setTimeout, clearTimer = clearTimeout, chooseRounds = pickNightRounds, champion = createChampionService() } = {}) {
+  constructor(client, { setTimer = setTimeout, clearTimer = clearTimeout, chooseRounds = pickNightRounds, champion = createChampionService(), weekly = createNightSchedule(), now = Date.now } = {}) {
     this.client = client;
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
     this.sessions = new Map();
     this.chooseRounds = chooseRounds;
     this.champion = champion;
+    this.weekly = weekly;
+    this.now = now;
   }
 
   startChampionExpiry() {
     this.champion.start(this.client);
+    this.weekly.start(this.client, this);
   }
 
   hasSession(guildId) {
@@ -70,18 +74,28 @@ export class GameNight {
         await this.disableButtons(current.round);
         await say(`Game Night stopped.\n${this.scoreboard(current)}`);
       }
-    } else if (current) {
-      await say('A Game Night is already running. Use `.gamenight status` there.');
-    } else if (message.channel.type !== ChannelType.GuildText) {
-      await say('Start Game Night in a server text channel.');
-    } else if (this.client.scheduler.isChannelBusy(guildId, message.channel.id)) {
-      await say('A regular Takina game is still running here. Wait for it to finish, or use a different channel.');
     } else {
-      const session = { guildId, guild: message.guild, channel: message.channel, rounds: this.chooseRounds(), index: 0, scores: new Map(), round: null, timer: null };
-      this.sessions.set(guildId, session);
-      await this.openRound(session);
+      const config = await this.weekly.settings(guildId).catch(() => ({}));
+      const error = await this.startNight(message.guild, message.channel, { ...config, pingRoleId: null });
+      if (error) await say(error);
     }
     return true;
+  }
+
+  async startNight(guild, channel, config = {}) {
+    const guildId = guild.id;
+    if (this.hasSession(guildId)) return 'A Game Night is already running. Use `.gamenight status` there.';
+    if (channel.type !== ChannelType.GuildText) return 'Start Game Night in a server text channel.';
+    if (this.client.scheduler.isChannelBusy(guildId, channel.id)) {
+      return 'A regular Takina game is still running here. Wait for it to finish, or use a different channel.';
+    }
+    const session = {
+      guildId, guild, channel, rounds: this.chooseRounds(), index: 0, scores: new Map(), speeds: new Map(),
+      config, round: null, timer: null,
+    };
+    this.sessions.set(guildId, session);
+    await this.openRound(session);
+    return null;
   }
 
   async openRound(session) {
@@ -92,12 +106,14 @@ export class GameNight {
       const components = game.choices ? [new ActionRowBuilder().addComponents(game.choices.map((choice, index) =>
         new ButtonBuilder().setCustomId(BUTTON_PREFIX + index).setLabel(choice).setStyle(ButtonStyle.Secondary)
       ))] : [];
-      const copy = session.index === 0 ? '**Game Night is on!** Everyone can answer every round. Each correct answer earns a point.\n' : '';
+      const announce = session.index === 0 ? session.config.pingRoleId : null;
+      const copy = session.index === 0 ? '**Game Night is on!** Everyone can answer every round. Each correct answer earns a point.\n' +
+        'Fastest correct answers break score ties.\n' : '';
       const msg = await session.channel.send({
-        content: copy + `**Round ${session.index + 1}/${session.rounds.length}**`,
-        embeds: [nightEmbed(game, state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
+        content: (announce ? `<@&${announce}> ` : '') + copy + `**Round ${session.index + 1}/${session.rounds.length}**`,
+        embeds: [nightEmbed(game, state)], components: game.reveal ? [] : components, allowedMentions: announce ? { parse: [], roles: [announce] } : NO_PINGS,
       });
-      const round = { game, msg, ready: !game.reveal, guesses: new Map() };
+      const round = { game, msg, ready: !game.reveal, openedAt: this.now(), guesses: new Map() };
       if (this.sessions.get(session.guildId) !== session) {
         await this.disableButtons(round);
         return;
@@ -114,6 +130,7 @@ export class GameNight {
           }
           if (this.sessions.get(session.guildId) !== session || session.round !== round) return;
           round.ready = true;
+          round.openedAt = this.now();
           session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME * 1000);
         }, FLASH_MS);
       } else {
@@ -142,7 +159,10 @@ export class GameNight {
     if (!round.ready) return reply('Wait until the answers open.');
     const userId = interaction.user.id;
     if (round.guesses.has(userId)) return reply('You already answered this round.');
-    round.guesses.set(userId, Number(match[1]));
+    round.guesses.set(userId, {
+      choice: Number(match[1]), elapsed: Math.max(0, this.now() - round.openedAt),
+      order: round.guesses.size,
+    });
     return reply('Answer locked in. Results appear when the timer ends.');
   }
 
@@ -152,9 +172,13 @@ export class GameNight {
     session.timer = null;
     session.round = null;
     let correctCount = 0;
-    for (const [id, choice] of round.guesses) {
+    for (const [id, { choice, elapsed, order }] of round.guesses) {
       if (choice === round.game.correctIndex) {
         session.scores.set(id, (session.scores.get(id) ?? 0) + 1);
+        const speed = session.speeds.get(id) ?? { elapsed: 0, entries: 0, first: session.index * 100000 + order };
+        speed.elapsed += elapsed;
+        speed.entries += order;
+        session.speeds.set(id, speed);
         correctCount++;
       }
     }
@@ -164,11 +188,17 @@ export class GameNight {
     const last = session.index + 1 === session.rounds.length;
     const top = [...session.scores.values()].reduce((max, points) => Math.max(max, points), 0);
     const leaders = [...session.scores].filter(([, score]) => score === top).map(([id]) => id);
-    const result = !leaders.length ? 'No winner tonight.' : leaders.length === 1 ? `Champion: <@${leaders[0]}>` : `Co-champions: ${leaders.slice(0, 20).map(id => `<@${id}>`).join(', ')}${leaders.length > 20 ? ` and ${leaders.length - 20} more` : ''}`;
+    const winners = leaders.sort((a, b) => {
+      const left = session.speeds.get(a);
+      const right = session.speeds.get(b);
+      return left.elapsed - right.elapsed || left.entries - right.entries || left.first - right.first;
+    }).slice(0, 1);
+    const result = !winners.length ? 'No winner tonight.' :
+      `🏆 Congratulations, <@${winners[0]}>! You’re the Game Night Champion.${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`;
     let award = '';
-    if (last && leaders.length) {
+    if (last && winners.length) {
       session.finishing = true;
-      award = await this.champion.award(session.guild, leaders)
+      award = await this.champion.award(session.guild, winners, { exclusive: true })
         .catch(() => 'The score is final, but I could not verify the Champion role transfer.');
       if (this.sessions.get(session.guildId) !== session) return;
     }

@@ -60,7 +60,7 @@ function fixture({ channelGrant = false, failRemove = false, durationMs } = {}) 
   const guild = {
     id: 'guild', ownerId: 'admin', roles: { cache: new Map([[roleId, role]]) },
     channels: { cache: new Map([['channel', { permissionOverwrites: { cache: new Map([[roleId, { allow }]]) } }]]) },
-    members: { me: { permissions: { has: () => true } }, fetch: async ({ user }) => ({old, winner, second, manual})[user] },
+    members: { me: { permissions: { has: () => true } }, fetch: async (request) => request ? ({old, winner, second, manual})[request.user] : new Map([['old', old], ['winner', winner], ['second', second]]) },
   };
   const actor = { id: 'admin', permissions: { has: () => true } };
   const createService = () => createChampionService({ model, now: () => clock });
@@ -139,4 +139,13 @@ test('earning Champion again restarts that winner’s timed award', async () => 
   advance(hour);
   await service.expire(guild);
   assert.deepEqual(log.at(-1), ['remove', 'winner']);
+});
+
+test('single winner replaces a timed Champion before granting the next player', async () => {
+  const { service, guild, log, roleHolder } = fixture({ durationMs: 86_400_000 });
+  await service.award(guild, ['winner'], { exclusive: true });
+  assert.deepEqual(log, [['remove', 'old'], ['add', 'winner']]);
+  await service.award(guild, ['second'], { exclusive: true });
+  assert.deepEqual(log.slice(2), [['remove', 'winner'], ['add', 'second']]);
+  assert.deepEqual(roleHolder.value.timedAwards.map(lease => lease.userId), ['second']);
 });

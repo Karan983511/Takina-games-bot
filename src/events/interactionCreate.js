@@ -7,6 +7,7 @@ import {
   MessageFlags,
 } from 'discord.js';
 import { handleSetupDashboardButton } from '../handlers/setupDashboard.js';
+import { manageGameNight, nightPanelAction } from '../handlers/gameNightPanel.js';
 import { isGameNightButton } from '../handlers/gameNight.js';
 
 function getRoleEmoji(role) {
@@ -34,6 +35,8 @@ export default {
     }
 
     const customId = interaction.customId;
+    const nightAction = nightPanelAction(customId);
+    if (nightAction) return manageGameNight(interaction, client, nightAction);
 
     if (interaction.isButton() && isGameNightButton(customId)) {
       return client.gameNight?.button(interaction);

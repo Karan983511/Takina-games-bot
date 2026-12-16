@@ -38,6 +38,8 @@ export default {
     });
 
     // Start game schedulers for every guild
+    // Best effort, using only saved IDs from prior processes. Don't hold up normal startup.
+    void client.scheduler.clearTrackedStartupPosts();
     client.scheduler.startAll();
     client.gameNight?.startChampionExpiry();
 

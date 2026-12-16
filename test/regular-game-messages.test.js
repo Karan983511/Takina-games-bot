@@ -15,15 +15,16 @@ function fixture() {
       if ($setOnInsert && !docs.has(messageId)) docs.set(messageId, { ...$setOnInsert, messageId, replyIds: [] });
       if ($addToSet && docs.get(messageId)?.guildId === guildId) docs.get(messageId).replyIds.push($addToSet.replyIds);
     },
-    find({ guildId }) {
-      let from, limit;
+    find({ guildId, postedAt, messageId }) {
+      let from = 0, limit, oldest;
       return {
-        sort() { return this; },
+        sort(order) { oldest = order.messageId === 1; return this; },
         skip(n) { from = n; return this; },
         limit(n) { limit = n; return this; },
         async lean() {
-          return [...docs.values()].filter(x => x.guildId === guildId)
-            .sort((a,b) => b.postedAt - a.postedAt).slice(from, from + limit);
+          return [...docs.values()].filter(x => x.guildId === guildId &&
+            (!postedAt || x.postedAt < postedAt.$lt) && (!messageId || x.messageId > messageId.$gt))
+            .sort((a,b) => oldest ? a.messageId.localeCompare(b.messageId) : b.postedAt - a.postedAt).slice(from, from + limit);
         },
       };
     },
@@ -98,4 +99,32 @@ test('a failed regular post does not trigger cleanup', async () => {
   scheduler.questionFeeds = { take: () => undefined };
   await scheduler._runGame(f.guild.id);
   assert.equal(scheduler.active.size, 0);
+});
+
+test('startup clears every saved pre-restart post over multiple pages, but no other Discord messages', async () => {
+  const f = fixture(), s = f.service();
+  for (let n = 0; n < 24; n++) {
+    const channel = n % 2 ? f.a : f.b;
+    const tag = 'prior' + String(n).padStart(2,'0');
+    f.make(channel, tag, n);
+    f.docs.set(tag, { guildId: f.guild.id, channelId: channel.id, messageId: tag, postedAt: new Date(n), replyIds: [] });
+  }
+  f.make(f.a,'discussion',100,'member');
+  f.make(f.a,'event',100);
+  f.make(f.b,'untracked-old-game',0);
+  await s.recordReply(f.guild.id, 'prior00', f.make(f.b, 'prior-results', 1), 'bot');
+  f.make(f.b,'fresh',30);
+  f.docs.set('fresh', { guildId: f.guild.id, channelId: f.b.id, messageId: 'fresh', postedAt: new Date(30), replyIds: [] });
+  f.errors.set('prior03',50001);
+  const client = { guilds: { cache: new Map([[f.guild.id, f.guild]]) }, user: { id: 'bot' } };
+  const scheduler = new GameScheduler(client, { gameMessages: f.service(), startupCutoff: new Date(29) });
+  await scheduler.clearTrackedStartupPosts();
+  assert.equal(f.deleted.length, 24);
+  assert.ok(f.deleted.includes('b:prior-results'));
+  assert.ok(f.deleted.includes('a:prior23'));
+  assert.deepEqual([...f.docs.keys()], ['prior03', 'fresh']);
+  assert.equal(f.reports.length, 1);
+  for (const id of ['a:discussion', 'a:event', 'b:untracked-old-game', 'b:fresh']) {
+    assert.ok(!f.deleted.includes(id));
+  }
 });

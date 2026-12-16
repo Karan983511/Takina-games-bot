@@ -8,7 +8,7 @@ const GAME_END_COOLDOWN  = 5 * 60 * 1000;  // 5 minutes between games
 const ACTIVITY_WINDOW_MS = 30 * 60 * 1000; // channel "active" window
 
 export class GameScheduler {
-  constructor(client, { gameMessages = createRegularGameMessages() } = {}) {
+  constructor(client, { gameMessages = createRegularGameMessages(), startupCutoff = new Date() } = {}) {
     this.client      = client;
     this.questionFeeds = createQuestionFeeds({
       onState: (key, available) => {
@@ -21,6 +21,7 @@ export class GameScheduler {
     this.active      = new Map(); // guildId -> active game state
     this.cooldowns   = new Map(); // guildId -> cooldown timeout handle
     this.gameMessages = gameMessages;
+    this.startupCutoff = startupCutoff;
   }
 
   startGuild(guildId) {
@@ -38,6 +39,13 @@ export class GameScheduler {
     if (t) { clearTimeout(t); this.timers.delete(guildId); }
     const c = this.cooldowns.get(guildId);
     if (c) { clearTimeout(c); this.cooldowns.delete(guildId); }
+  }
+
+  async clearTrackedStartupPosts() {
+    for (const guild of this.client.guilds.cache.values()) {
+      if (guild.available === false) continue;
+      await this.gameMessages.clearBeforeStartup(guild, this.client.user?.id, this.startupCutoff);
+    }
   }
 
   startAll() {

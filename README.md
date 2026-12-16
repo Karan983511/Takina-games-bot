@@ -29,7 +29,7 @@ A Discord bot with two modules:
 Trivia can use [Open Trivia DB](https://opentdb.com/api_config.php) ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); formatted and answer choices shuffled). Would You Rather can use [Dumb APIs](https://dumbapis.com/docs/would-you-rather/), and Word Backwards can use the [Google 10,000 English filtered word list](https://github.com/first20hours/google-10000-english). The bot checks and caches usable entries without sending player data, and the built-in lists still work if a source is slow or unavailable. Math Quiz and Number Sequence keep generating puzzles locally; Color Picker, Button Race, and the flag game are unchanged.
 ### Regular game message cleanup
 
-Takina saves the references to its regular auto-game posts in MongoDB. After a new post succeeds, it keeps the two newest per server, even if it moved channels or restarted, and removes older tracked posts and their tracked Would You Rather results. At startup it also removes any remaining tracked regular game posts sent before that process started, across all their original channels. This does not scan channel history or change Game Night posts. Posts sent before this feature did not have saved references and are not automatically removed.
+Takina remembers regular auto-game posts while it is running. Before the next regular game, if it already remembers two, it attempts to delete the oldest and any tracked Would You Rather results from the original channel. A restart clears the in-memory list without deleting posts or scanning history. Game Night posts are separate.
 
 ### Game Night
 

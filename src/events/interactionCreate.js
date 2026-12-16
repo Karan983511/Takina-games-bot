@@ -7,6 +7,7 @@ import {
   MessageFlags,
 } from 'discord.js';
 import { handleSetupDashboardButton } from '../handlers/setupDashboard.js';
+import { isGameNightButton } from '../handlers/gameNight.js';
 
 function getRoleEmoji(role) {
   if (role.unicodeEmoji) return role.unicodeEmoji;
@@ -33,6 +34,10 @@ export default {
     }
 
     const customId = interaction.customId;
+
+    if (interaction.isButton() && isGameNightButton(customId)) {
+      return client.gameNight?.button(interaction);
+    }
 
     if (customId?.startsWith('takina_dashboard_')) {
       return handleSetupDashboardButton(interaction, client);

@@ -24,6 +24,12 @@ A Discord bot with two modules:
 
 ---
 
+### Game Night
+
+In your event text channel, type `.gamenight start` (requires **Manage Server**). Takina immediately posts three scored rounds: Math Quiz, Word Backwards, and Trivia. Each gives 45 seconds to answer, with a short break in between. Winners earn one point and tied players share first place. Use `.gamenight status` to see the score or `.gamenight stop` in the same channel to end early.
+
+Game Night doesn't edit `/setup` settings or grant reward roles. Normal auto-games continue in other eligible channels; Takina skips the Game Night channel until the event ends. One Game Night can run per server. A bot restart ends the session. To notify attendees, schedule a Discord event separately.
+
 ## 🚀 Booster Manager
 
 Eligible members (boosters, or a custom eligibility role) can create their own custom role — and optionally a personal voice channel — with a guided setup wizard. Admins control the whole system from `/bsetup`.

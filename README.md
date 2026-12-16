@@ -91,7 +91,7 @@ The bot requires MongoDB — it's no longer optional. All guild config, booster 
 
 ```bash
 # Clone / download this project
-cd takina-games
+cd Takina-games-bot
 
 # Install dependencies
 npm install
@@ -136,68 +136,19 @@ The bot will refuse to start if `DISCORD_TOKEN`, `CLIENT_ID`, or `MONGODB_URI` a
 
 ## 📁 Project Structure
 
-```
-takina-games/
-├── src/
-│   ├── app.js                       # Entry point / Discord client / MongoDB connect
-│   ├── commands/
-│   │   ├── setup.js                 # /setup — games dashboard
-│   │   └── bsetup.js                # /bsetup — booster manager dashboard
-│   ├── events/
-│   │   ├── ready.js
-│   │   ├── messageCreate.js         # Routes .help / .role / .loot + forwards to game scheduler
-│   │   ├── interactionCreate.js
-│   │   ├── guildCreate.js
-│   │   ├── guildDelete.js
-│   │   ├── guildBanAdd.js           # Booster cleanup on ban
-│   │   ├── guildMemberAdd.js        # Restores inactive booster role on rejoin
-│   │   ├── guildMemberRemove.js     # Booster cleanup on leave
-│   │   └── guildMemberUpdate.js     # Booster/eligibility changes
-│   ├── games/
-│   │   ├── index.js                 # Game registry + helpers
-│   │   ├── flagGuess.js             # 🏳️ Flag game
-│   │   ├── wordBackwards.js         # 🔤 Backwards word
-│   │   ├── buttonRace.js            # ⚡ Button race
-│   │   ├── colorPicker.js           # 🎨 Color picker
-│   │   ├── mathQuiz.js              # 🧮 Math
-│   │   ├── numberSequence.js        # 🔢 Number pattern
-│   │   ├── trivia.js                # 🧠 Trivia
-│   │   └── wouldYouRather.js        # 🤔 WYR
-│   ├── handlers/
-│   │   ├── commandLoader.js
-│   │   ├── eventLoader.js
-│   │   └── gameScheduler.js         # Auto-game timer + channel picker
-│   ├── services/
-│   │   └── configService.js         # MongoDB-backed guild config storage
-│   └── booster/                     # Booster Manager module
-│       ├── index.js                 # Module init — starts cleanup + rotation services
-│       ├── commands/
-│       │   ├── booster.js           # Booster-facing message commands
-│       │   ├── roleSetup.js         # `.role setup` wizard
-│       │   ├── roleManage.js        # `.role manage` (shared members)
-│       │   ├── settings.js          # `.settings` message commands
-│       │   └── help.js              # `.help` panel
-│       ├── handlers/
-│       │   ├── memberUpdate.js      # Boost/eligibility change handling
-│       │   └── interactions.js      # Buttons/selects for the booster module
-│       ├── services/
-│       │   ├── roleService.js
-│       │   ├── vcService.js
-│       │   ├── rotationService.js   # Featured-role voting + auto-rotation
-│       │   ├── voteService.js
-│       │   ├── cleanupService.js    # Retention-based cleanup
-│       │   ├── emojiCleanupService.js
-│       │   ├── backupService.js
-│       │   ├── settingsService.js
-│       │   └── discordRoleColorApi.js
-│       ├── models/                  # Mongoose schemas (BoosterRole, BoosterVC, BoosterSettings, etc.)
-│       └── utils/
-├── data/
-│   └── config.json                  # Legacy/local fallback — primary storage is MongoDB
-├── .env.example
-├── package.json
-└── README.md
-```
+| Path | What's there |
+|------|--------------|
+| `index.js` | Compatibility entry point for hosts running `node index.js` |
+| `src/app.js` | Main entry point used by `npm start` |
+| `src/commands/` | The `/setup` and `/bsetup` dashboards |
+| `src/events/` | Discord events, including command and button routing |
+| `src/games/` | Mini-games and the game registry |
+| `src/handlers/` | Command/event loading and the auto-game scheduler |
+| `src/services/configService.js` | Game settings and reward collections stored in MongoDB |
+| `src/booster/` | Booster roles, voice channels, rotation, and related MongoDB models |
+| `test/` | Offline startup and mini-game checks |
+
+Run `npm test` after installing dependencies. The tests don't connect to Discord or MongoDB.
 
 ---
 
@@ -205,8 +156,8 @@ takina-games/
 
 1. Create `src/games/yourGame.js` — export `buildYourGame()`, `buildYourEmbed()`, etc.
 2. Register it in `src/games/index.js` under `TEXT_GAMES` or `BUTTON_GAMES`.
-3. Add it to the toggle choices in `src/commands/setup.js`.
-4. Add its label to `GAME_LABELS` in `setup.js`.
+3. Add its label to `GAME_LABELS` in `src/commands/setup.js` and add its default setting in `src/services/configService.js`.
+4. Update the game list in `test/smoke.test.js` and run `npm test`.
 
 ---
 

@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { Client, GatewayIntentBits, Collection } from 'discord.js';
 import { REST } from '@discordjs/rest';
-import { loadCommands, registerCommands } from './handlers/commandLoader.js';
+import { loadCommands } from './handlers/commandLoader.js';
 import { loadEvents } from './handlers/eventLoader.js';
 import { GameScheduler } from './handlers/gameScheduler.js';
 import { ConfigService } from './services/configService.js';

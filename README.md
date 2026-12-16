@@ -24,6 +24,10 @@ A Discord bot with two modules:
 
 ---
 
+### Fresh rounds without an API key
+
+Trivia can use [Open Trivia DB](https://opentdb.com/api_config.php) ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); formatted and answer choices shuffled). Would You Rather can use [Dumb APIs](https://dumbapis.com/docs/would-you-rather/), and Word Backwards can use the [Google 10,000 English filtered word list](https://github.com/first20hours/google-10000-english). The bot checks and caches usable entries without sending player data, and the built-in lists still work if a source is slow or unavailable. Math Quiz and Number Sequence keep generating puzzles locally; Color Picker, Button Race, and the flag game are unchanged.
+
 ## 🚀 Booster Manager
 
 Eligible members (boosters, or a custom eligibility role) can create their own custom role — and optionally a personal voice channel — with a guided setup wizard. Admins control the whole system from `/bsetup`.

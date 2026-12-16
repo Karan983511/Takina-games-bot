@@ -143,12 +143,13 @@ function shuffle(arr) {
   return a;
 }
 
-export function buildTriviaGame() {
-  const q = QUESTIONS[Math.floor(Math.random() * QUESTIONS.length)];
+export function buildTriviaGame(onlineQuestion) {
+  const q = onlineQuestion ?? QUESTIONS[Math.floor(Math.random() * QUESTIONS.length)];
   const options = shuffle([q.correct, ...q.wrong]);
   const correctIndex = options.indexOf(q.correct);
   return {
     type: 'trivia',
+    online: Boolean(onlineQuestion),
     question: q.question,
     options,
     correctIndex,
@@ -156,7 +157,7 @@ export function buildTriviaGame() {
   };
 }
 
-export function buildTriviaEmbed(question, options) {
+export function buildTriviaEmbed(question, options, online = false) {
   const labels = ['A', 'B', 'C', 'D'];
   const desc = options.map((opt, i) => `**${labels[i]}.** ${opt}`).join('\n');
   return new EmbedBuilder()
@@ -164,7 +165,8 @@ export function buildTriviaEmbed(question, options) {
     .setTitle('🧠 Trivia Time!')
     .setDescription(
       `**${question}**\n\n${desc}\n\n` +
-      `Click the correct answer button!\n⏰ You have **25 seconds**!`
+      `Click the correct answer button!\n⏰ You have **25 seconds**!` +
+      (online ? `\n\n[Open Trivia DB](https://opentdb.com/) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)` : '')
     )
     .setFooter({ text: 'Takina Games' })
     .setTimestamp();

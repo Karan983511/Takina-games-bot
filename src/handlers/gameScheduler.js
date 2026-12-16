@@ -1,12 +1,15 @@
 import { ChannelType, EmbedBuilder } from 'discord.js';
 import { ALL_GAMES, TEXT_GAMES, BUTTON_GAMES, pickRandomGame, shouldGiveRole, grantRewardRole } from '../games/index.js';
 
+import { createQuestionFeeds } from '../services/questionFeeds.js';
+
 const GAME_END_COOLDOWN  = 5 * 60 * 1000;  // 5 minutes between games
 const ACTIVITY_WINDOW_MS = 30 * 60 * 1000; // channel "active" window
 
 export class GameScheduler {
   constructor(client) {
     this.client      = client;
+    this.questionFeeds = createQuestionFeeds();
     this.timers      = new Map(); // guildId -> setTimeout handle
     this.active      = new Map(); // guildId -> active game state
     this.cooldowns   = new Map(); // guildId -> cooldown timeout handle
@@ -40,6 +43,9 @@ export class GameScheduler {
   _scheduleNext(guildId) {
     const cfg = this.client.config.get(guildId);
     if (!cfg.enabled) return;
+    for (const key of Object.keys(cfg.games ?? {})) {
+      if (cfg.games[key]) void this.questionFeeds.refill(key);
+    }
 
     const minMs = cfg.minInterval * 60 * 1000;
     const maxMs = cfg.maxInterval * 60 * 1000;
@@ -125,7 +131,7 @@ export class GameScheduler {
     const def     = ALL_GAMES[gameKey];
     if (!def) return;
 
-    const game  = def.build();
+    const game  = def.build(this.questionFeeds.take(gameKey));
     game.timeoutSeconds = cfg.gameTimeoutSeconds ?? 30;
     const embed = def.embed(game);
 

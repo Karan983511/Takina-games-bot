@@ -27,7 +27,7 @@ export function buildColorPickerEmbed(correct) {
     .setColor(correct.hex)  // embed color IS the answer
     .setTitle('🎨 Color Picker!')
     .setDescription(
-      `**Pick a color — whoever guesses it right wins!**\n` +
+      `**Guess the correct color!**\n` +
       `⏰ You have **20 seconds** — good luck!`
     )
     .setFooter({ text: 'Takina Games' })

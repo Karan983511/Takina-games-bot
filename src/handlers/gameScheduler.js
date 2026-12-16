@@ -1,4 +1,4 @@
-import { ChannelType, EmbedBuilder } from 'discord.js';
+import { ChannelType, EmbedBuilder, MessageFlags } from 'discord.js';
 import { ALL_GAMES, TEXT_GAMES, BUTTON_GAMES, pickRandomGame, shouldGiveRole, grantRewardRole } from '../games/index.js';
 
 import { createQuestionFeeds } from '../services/questionFeeds.js';
@@ -369,26 +369,24 @@ export class GameScheduler {
     if (def.isWrong && def.isWrong(state.game, customId)) {
       state.buttonAttempts.set(userId, userTries + 1);
 
-      // ── Color Picker: disable the clicked button for everyone ─────────────
-      if (def.onWrongClick) {
-        def.onWrongClick(state.game, customId);
+      // Record Color Picker's public elimination before any other click can run.
+      def.onWrongClick?.(state.game, customId);
+
+      // Single-attempt games must show the result on the first tap, privately.
+      if (maxButtonAttempts === 1) {
         try {
-          const original = await interaction.channel.messages.fetch(state.messageId).catch(() => null);
-          if (original) {
-            await interaction.update({
+          await interaction.reply({ content: '❌ Wrong answer.', flags: MessageFlags.Ephemeral });
+        } catch { /* ignore */ }
+
+        // Preserve Color Picker's shared board, but don't reopen an ended round.
+        if (def.onWrongClick && this.active.get(interaction.guild.id) === state && !state.ended) {
+          try {
+            await interaction.channel.messages.edit(state.messageId, {
               embeds: [def.embed(state.game)],
               components: def.rows(state.game),
             });
-          } else {
-            await interaction.deferUpdate().catch(() => {});
-          }
-        } catch { /* ignore */ }
-        return;
-      }
-
-      // ── Other multi-attempt button games: no feedback for 1-attempt ───────
-      if (maxButtonAttempts <= 1) {
-        try { await interaction.deferUpdate().catch(() => {}); } catch { /* ignore */ }
+          } catch { /* ignore */ }
+        }
         return;
       }
 

@@ -36,6 +36,7 @@ export default {
     const lower   = content.toLowerCase();
 
     if (isSetupDashboardCommand(lower)) return postSetupDashboard(message, client);
+    if (await client.gameNight?.command(message)) return;
 
     // ── .help ─────────────────────────────────────────────────────────────────
     if (lower === '.help') {
@@ -422,6 +423,6 @@ export default {
     }
 
     // ── Forward to game scheduler ─────────────────────────────────────────────
-    await client.scheduler.handleMessage(message);
+    if (!await client.gameNight?.answer(message)) await client.scheduler.handleMessage(message);
   },
 };

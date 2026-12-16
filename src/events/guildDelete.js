@@ -5,5 +5,6 @@ export default {
   async execute(guild, client) {
     console.log(`[GuildDelete] Left guild: ${guild.name} (${guild.id})`);
     client.scheduler.cleanupGuild(guild.id);
+    client.gameNight?.clear(guild.id);
   },
 };

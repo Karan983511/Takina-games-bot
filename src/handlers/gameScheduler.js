@@ -1,13 +1,22 @@
 import { ChannelType, EmbedBuilder } from 'discord.js';
 import { ALL_GAMES, TEXT_GAMES, BUTTON_GAMES, pickRandomGame, shouldGiveRole, grantRewardRole } from '../games/index.js';
 
+import { createQuestionFeeds } from '../services/questionFeeds.js';
+
 const GAME_END_COOLDOWN  = 5 * 60 * 1000;  // 5 minutes between games
 const ACTIVITY_WINDOW_MS = 30 * 60 * 1000; // channel "active" window
 
 export class GameScheduler {
   constructor(client) {
     this.client      = client;
+    this.questionFeeds = createQuestionFeeds({
+      onState: (key, available) => {
+        const message = available ? 'online entries available' : 'online source unavailable; using backup when needed';
+        console.info(`[QuestionFeeds] ${key}: ${message}`);
+      },
+    });
     this.timers      = new Map(); // guildId -> setTimeout handle
+    this.pendingChannels = new Map();
     this.active      = new Map(); // guildId -> active game state
     this.cooldowns   = new Map(); // guildId -> cooldown timeout handle
     this.msgRefQueue = new Map(); // guildId -> [{ channelId, messageId, replyIds }, ...]
@@ -40,6 +49,9 @@ export class GameScheduler {
   _scheduleNext(guildId) {
     const cfg = this.client.config.get(guildId);
     if (!cfg.enabled) return;
+    for (const key of Object.keys(cfg.games ?? {})) {
+      if (cfg.games[key]) void this.questionFeeds.refill(key);
+    }
 
     const minMs = cfg.minInterval * 60 * 1000;
     const maxMs = cfg.maxInterval * 60 * 1000;
@@ -58,12 +70,17 @@ export class GameScheduler {
     this.timers.set(guildId, timer);
   }
 
+  isChannelBusy(guildId, channelId) {
+    return this.active.get(guildId)?.channelId === channelId || this.pendingChannels.get(guildId) === channelId;
+  }
+
   async _pickChannel(guild, cfg) {
     const now = Date.now();
 
     if (cfg.allowedChannels.length > 0) {
       const valid = [];
       for (const chId of cfg.allowedChannels) {
+        if (this.client.gameNight?.isChannelActive(guild.id, chId)) continue;
         const ch = guild.channels.cache.get(chId);
         if (ch && ch.type === ChannelType.GuildText && ch.permissionsFor(guild.members.me)?.has(['SendMessages', 'ViewChannel'])) {
           valid.push(ch);
@@ -77,6 +94,7 @@ export class GameScheduler {
     const all    = [];
 
     for (const ch of guild.channels.cache.values()) {
+      if (this.client.gameNight?.isChannelActive(guild.id, ch.id)) continue;
       if (ch.type !== ChannelType.GuildText) continue;
       if (!ch.permissionsFor(guild.members.me)?.has(['SendMessages', 'ViewChannel'])) continue;
       all.push(ch);
@@ -119,17 +137,22 @@ export class GameScheduler {
     if (!enabled.length) return;
 
     const channel = await this._pickChannel(guild, cfg);
-    if (!channel) return;
+    if (!channel || this.client.gameNight?.isChannelActive(guildId, channel.id)) {
+      // Keep the regular timer alive if the event is using the only allowed channel.
+      if (this.client.gameNight?.hasSession(guildId)) this._scheduleNext(guildId);
+      return;
+    }
 
     const gameKey = pickRandomGame(enabled);
     const def     = ALL_GAMES[gameKey];
     if (!def) return;
 
-    const game  = def.build();
+    const game  = def.build(this.questionFeeds.take(gameKey));
     game.timeoutSeconds = cfg.gameTimeoutSeconds ?? 30;
     const embed = def.embed(game);
 
     let msg;
+    this.pendingChannels.set(guildId, channel.id);
     try {
       const isButtonGame = gameKey in BUTTON_GAMES;
       msg = await channel.send(
@@ -140,6 +163,8 @@ export class GameScheduler {
     } catch (err) {
       console.error(`[GameScheduler] Failed to send game to ${channel.id}:`, err.message);
       return;
+    } finally {
+      this.pendingChannels.delete(guildId);
     }
 
     queue.push({ channelId: channel.id, messageId: msg.id, replyIds: [] });

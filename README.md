@@ -24,6 +24,15 @@ A Discord bot with two modules:
 
 ---
 
+### Fresh rounds without an API key
+
+Trivia can use [Open Trivia DB](https://opentdb.com/api_config.php) ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); formatted and answer choices shuffled). Would You Rather can use [Dumb APIs](https://dumbapis.com/docs/would-you-rather/), and Word Backwards can use the [Google 10,000 English filtered word list](https://github.com/first20hours/google-10000-english). The bot checks and caches usable entries without sending player data, and the built-in lists still work if a source is slow or unavailable. Math Quiz and Number Sequence keep generating puzzles locally; Color Picker, Button Race, and the flag game are unchanged.
+### Game Night
+
+In your event text channel, type `.gamenight start` (requires **Manage Server**). Takina immediately posts three scored rounds: Math Quiz, Word Backwards, and Trivia. Each gives 45 seconds to answer, with a short break in between. Winners earn one point and tied players share first place. Use `.gamenight status` to see the score or `.gamenight stop` in the same channel to end early.
+
+Game Night doesn't edit `/setup` settings or grant reward roles. Normal auto-games continue in other eligible channels; Takina skips the Game Night channel until the event ends. One Game Night can run per server. A bot restart ends the session. To notify attendees, schedule a Discord event separately.
+
 ## 🚀 Booster Manager
 
 Eligible members (boosters, or a custom eligibility role) can create their own custom role — and optionally a personal voice channel — with a guided setup wizard. Admins control the whole system from `/bsetup`.

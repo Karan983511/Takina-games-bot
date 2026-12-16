@@ -25,13 +25,13 @@ function reverseWord(word) {
   return word.split('').reverse().join('');
 }
 
-export function buildWordBackwardsGame() {
-  const word     = WORDS[Math.floor(Math.random() * WORDS.length)];
+export function buildWordBackwardsGame(onlineWord) {
+  const word     = onlineWord ?? WORDS[Math.floor(Math.random() * WORDS.length)];
   const reversed = reverseWord(word);
-  return { type: 'wordBackwards', word, answer: reversed };
+  return { type: 'wordBackwards', word, answer: reversed, online: Boolean(onlineWord) };
 }
 
-export function buildWordBackwardsEmbed(word, reversed) {
+export function buildWordBackwardsEmbed(word, reversed, online = false) {
   return new EmbedBuilder()
     .setColor(0xFEE75C)
     .setTitle('🔤 Word Backwards!')
@@ -41,7 +41,7 @@ export function buildWordBackwardsEmbed(word, reversed) {
       `First person to type it backwards wins!\n` +
       `⏰ You have **30 seconds**!`
     )
-    .setFooter({ text: 'Takina Games' })
+    .setFooter({ text: online ? 'Takina Games · Google 10,000 English word list' : 'Takina Games' })
     .setTimestamp();
 }
 

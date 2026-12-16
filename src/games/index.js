@@ -67,8 +67,8 @@ const TEXT_GAMES = {
     maxAttempts: 2,
   },
   wordBackwards: {
-    build:   () => buildWordBackwardsGame(),
-    embed:   (g) => patchTimeout(buildWordBackwardsEmbed(g.word, g.answer), g.timeoutSeconds),
+    build:   (online) => buildWordBackwardsGame(online),
+    embed:   (g) => patchTimeout(buildWordBackwardsEmbed(g.word, g.answer, g.online), g.timeoutSeconds),
     timeout: (g) => buildWordBackwardsTimeoutEmbed(g.word, g.answer),
     win:     (winner, g) => buildWordBackwardsWinEmbed(winner, g.word, g.answer),
     check:   checkWordBackwardsAnswer,
@@ -125,8 +125,8 @@ const BUTTON_GAMES = {
     maxAttempts:  1, // per user — each player can only click once
   },
   trivia: {
-    build:        () => buildTriviaGame(),
-    embed:        (g) => patchTimeout(buildTriviaEmbed(g.question, g.options), g.timeoutSeconds),
+    build:        (online) => buildTriviaGame(online),
+    embed:        (g) => patchTimeout(buildTriviaEmbed(g.question, g.options, g.online), g.timeoutSeconds),
     rows:         (g) => [buildTriviaRow(g.options)],
     disabledRows: (g) => [buildTriviaRow(g.options, true)],
     timeout:      (g) => buildTriviaTimeoutEmbed(g.question, g.options[g.correctIndex]),
@@ -138,7 +138,7 @@ const BUTTON_GAMES = {
     maxAttempts:  1,
   },
   wouldYouRather: {
-    build:        () => buildWouldYouRatherGame(),
+    build:        (online) => buildWouldYouRatherGame(online),
     embed:        (g, concluded) => patchTimeout(buildWyrEmbed(g, concluded), g.timeoutSeconds),
     rows:         ()  => [buildWyrRow()],
     disabledRows: ()  => [buildWyrRow(true)],

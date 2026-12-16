@@ -60,10 +60,11 @@ const QUESTIONS = [
 
 // ─── Game builder ──────────────────────────────────────────────────────────────
 
-export function buildWouldYouRatherGame() {
-  const q = QUESTIONS[Math.floor(Math.random() * QUESTIONS.length)];
+export function buildWouldYouRatherGame(onlinePair) {
+  const q = onlinePair ? [onlinePair.a, onlinePair.b] : QUESTIONS[Math.floor(Math.random() * QUESTIONS.length)];
   return {
     type: 'wouldYouRather',
+    online: Boolean(onlinePair),
     optionA: q[0],
     optionB: q[1],
     votesA: [],
@@ -106,7 +107,7 @@ export function buildWyrEmbed(game, concluded = false) {
       .setColor(0xEB459E)
       .setTitle('🤔 Would You Rather?')
       .setDescription(desc)
-      .setFooter({ text: 'Takina Games' })
+      .setFooter({ text: game.online ? 'Takina Games · Questions from Dumb APIs' : 'Takina Games' })
       .setTimestamp();
   }
 

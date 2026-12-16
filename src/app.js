@@ -4,6 +4,7 @@ import { REST } from '@discordjs/rest';
 import { loadCommands } from './handlers/commandLoader.js';
 import { loadEvents } from './handlers/eventLoader.js';
 import { GameScheduler } from './handlers/gameScheduler.js';
+import { GameNight } from './handlers/gameNight.js';
 import { ConfigService } from './services/configService.js';
 
 // ─── Validate environment ──────────────────────────────────────────────────────
@@ -35,6 +36,7 @@ const client = new Client({
 client.commands       = new Collection();
 client.config         = new ConfigService();
 client.scheduler      = new GameScheduler(client);
+client.gameNight      = new GameNight(client);
 client.recentActivity = new Map();
 
 client.rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);

@@ -95,10 +95,9 @@ export function pickNightRounds(random = Math.random) {
 }
 
 export function nightEmbed(game, state = 'open', correctCount = 0) {
-  const choices = game.choices?.map((item, i) => `**${String.fromCharCode(65 + i)}.** ${item}`).join('\n');
   const textByState = {
     reveal: game.reveal,
-    open: [game.prompt, choices, 'Pick one answer. Everyone has **45 seconds**.'].filter(Boolean).join('\n\n'),
+    open: `${game.prompt}\n\nPick one button below. Everyone has **45 seconds**.`,
     done: `${correctCount ? `${correctCount} correct answer${correctCount === 1 ? '' : 's'}.` : 'Nobody got this one right.'}\nAnswer: **${game.solution}**`,
   };
   return new EmbedBuilder().setTitle(game.title)

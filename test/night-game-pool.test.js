@@ -15,6 +15,7 @@ test('ten different exclusive games can be picked, three distinct games per even
       seen.add(game.id);
       assert.ok(nightEmbed(game).toJSON().description);
       assert.equal(game.choices.length, 4);
+      assert.doesNotMatch(nightEmbed(game).toJSON().description, /\*\*[A-D]\.\*\*/);
       assert.equal(new Set(game.choices.map(choice => choice.toLowerCase())).size, 4);
       assert.equal(game.choices[game.correctIndex], game.solution);
       if (game.id === 'memory') {

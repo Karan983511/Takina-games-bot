@@ -54,10 +54,10 @@ test('the single button edits the public help message to Admins and back to Memb
   assert.equal(buttonOf(admins).label, 'Member help');
   const fields = adminEmbed.fields.map(({ value }) => value).join('\n');
   for (const name of [
-    '.quickgame start', '.quickgame stop', '.quickgame role ROLE_ID', '.quickgame role off',
-    '.quickgame duration 24h', '.setup', '.bsetup', '/setup', '/bsetup',
+    '.quickgame', '.setup', '.bsetup', '/setup', '/bsetup',
   ]) assert.ok(fields.includes('`' + name + '`'), name);
   assert.match(adminEmbed.description, /permissions/);
+  assert.doesNotMatch(fields, /\.quickgame (start|stop|role|duration)/);
   const [membersAgain] = await press(buttonOf(admins));
   assert.deepEqual(embedOf(membersAgain), embedOf(members));
   assert.deepEqual(buttonOf(membersAgain), buttonOf(members));

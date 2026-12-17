@@ -38,6 +38,8 @@ function mockSetup({ rounds = testRounds } = {}) {
   const timers = new Map();
   const delays = [];
   let next = 0;
+  let lease = null;
+  const config = { channelId: 'event', adminChannelId: 'normal', gameType: 'random' };
   const makeChannel = (id) => ({
     id, type: ChannelType.GuildText, permissionsFor: () => ({ has: () => true }),
     async send(payload) {
@@ -47,7 +49,7 @@ function mockSetup({ rounds = testRounds } = {}) {
   });
   const channel = makeChannel('event');
   const other = makeChannel('normal');
-  const guild = { id: 'guild', channels: { cache: new Map([[channel.id, channel], [other.id, other]]) }, members: { me: {} } };
+  const guild = { id: 'guild', channels: { cache: new Map([[channel.id, channel], [other.id, other]]) }, members: { me: {} }, roles: { cache: new Map() } };
   const client = { recentActivity: new Map() };
   client.scheduler = new GameScheduler(client);
   client.scheduler.questionFeeds = { refill: async () => {}, take: () => undefined };
@@ -55,8 +57,13 @@ function mockSetup({ rounds = testRounds } = {}) {
     setTimer: (fn, ms) => { delays.push(ms); timers.set(++next, fn); return next; },
     clearTimer: (id) => timers.delete(id),
     chooseRounds: () => rounds,
-    weekly: { settings: async () => ({}) },
-    champion: { setDuration: async (_guild, _member, duration) => `Duration: ${duration}`, award: async (_guild, id) => { awards.push(id); return 'Champion role awarded.'; } },
+    now: () => 1_770_000_000_000,
+    config: {
+      settings: async () => config,
+      claim: async (_id, token) => { if (lease) return false; lease = token; return true; },
+      release: async (_id, token) => { if (lease === token) lease = null; },
+    },
+    champion: { settings: async () => ({}), setDuration: async (_guild, _member, duration) => `Duration: ${duration}`, award: async (_guild, id) => { awards.push(id); return 'Champion role awarded.'; } },
   });
   const msg = (content, opts = {}) => ({
     content, channel: opts.channel ?? channel, guild, author: { id: opts.author ?? '111', bot: false },
@@ -67,12 +74,12 @@ function mockSetup({ rounds = testRounds } = {}) {
     timers.delete(id);
     await callback();
   };
-  return { sent, awards, timers, delays, channel, other, guild, client, msg, tick };
+  return { sent, awards, timers, delays, channel, other, guild, client, msg, tick, config };
 }
 
 test('everyone can answer all three rounds and correct guesses score at timeout only', async () => {
   const { sent, awards, client, msg, tick } = mockSetup();
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   const s = client.gameNight.sessions.get('guild');
   for (let i = 0; i < 3; i++) {
     const round = s.round;
@@ -113,30 +120,23 @@ test('everyone can answer all three rounds and correct guesses score at timeout 
   assert.equal(sent.filter(post => post.content).length, 1);
   assert.equal(client.gameNight.hasSession('guild'), false);
 });
-test('only admins start and stop; an active event is isolated to one channel', async () => {
-  const { client, msg, sent, timers, other, guild } = mockSetup();
-  await messageCreate.execute(msg('.quickgame start', { permissions: new PermissionsBitField() }), client);
-  assert.match(cardText(sent.at(-1)), /Manage Server/);
-  assert.equal(client.gameNight.hasSession('guild'), false);
-
+test('an active Quick Game blocks only its own channel and can be cancelled', async () => {
+  const { client, timers, other, guild } = mockSetup();
   client.scheduler.pendingChannels.set('guild', 'event');
-  await messageCreate.execute(msg('.quickgame start'), client);
-  assert.match(cardText(sent.at(-1)), /regular Takina game/);
+  assert.match(await client.gameNight.startNow(guild), /regular Takina game/i);
   client.scheduler.pendingChannels.clear();
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(guild), null);
   assert.equal((await client.scheduler._pickChannel(guild, { allowedChannels: [] })).id, other.id);
   assert.equal(await client.scheduler._pickChannel(guild, { allowedChannels: ['event'] }), null);
-  await messageCreate.execute(msg('.quickgame stop', { channel: other }), client);
-  assert.match(cardText(sent.at(-1)), /where it started/);
-  await messageCreate.execute(msg('.quickgame stop'), client);
-  assert.match(cardText(sent.at(-1)), /stopped/);
+  assert.equal(await client.gameNight.cancel(guild), null);
+  assert.equal(client.gameNight.state('guild').state, 'Cancelled');
   assert.equal(timers.size, 0);
   assert.equal(client.gameNight.hasSession('guild'), false);
 });
 
 test('a timed-out round scores nothing and advances separately from auto-games', async () => {
   const { client, msg, sent, tick, timers } = mockSetup();
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   await tick();
   assert.match(cardText(sent.at(-1)), /No points yet/);
   await tick();
@@ -147,7 +147,7 @@ test('a timed-out round scores nothing and advances separately from auto-games',
 
 test('regular scheduling retries when the only eligible channel is hosting Quick Game', async () => {
   const { client, msg, guild } = mockSetup();
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   client.guilds = { cache: new Map([[guild.id, guild]]) };
   client.config = { get: () => ({ allowedChannels: ['event'] }), enabledGames: () => ['math'] };
   const retried = [];
@@ -160,7 +160,7 @@ test('regular scheduling retries when the only eligible channel is hosting Quick
 test('Memory Flash hides options during the reveal, then opens four buttons', async () => {
   const memory = { ...testRounds[0], reveal: 'Memorize: 21354', solution: '21354' };
   const { client, msg, tick, sent } = mockSetup({ rounds: [memory, ...testRounds.slice(1)] });
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   const session = client.gameNight.sessions.get('guild');
   assert.match(sent.at(-1).embeds[0].toJSON().description, /21354/);
   assert.deepEqual(sent.at(-1).components, []);
@@ -177,7 +177,7 @@ test('Memory Flash hides options during the reveal, then opens four buttons', as
 
 test('no points means no champion award', async () => {
   const { client, msg, tick, awards, sent } = mockSetup();
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   for (let i = 0; i < 5; i++) await tick();
   const card = sent.at(-1).embeds[0].toJSON();
   assert.equal(sent.at(-2).embeds[0].toJSON().title, '📊 Quick Game results');
@@ -188,39 +188,67 @@ test('no points means no champion award', async () => {
   assert.deepEqual(awards, []);
 });
 
-test('the duration command routes through messageCreate to the Champion service', async () => {
+test('retired command aliases cannot start or configure a game', async () => {
   const { client, msg, sent } = mockSetup();
-  await messageCreate.execute(msg('.quickgame duration 7d'), client);
-  assert.equal(sent.at(-1).embeds[0].toJSON().description, 'Duration: 7d');
-  await messageCreate.execute(msg('.quickgame start'), client);
-  await messageCreate.execute(msg('.quickgame duration 24h'), client);
-  assert.match(cardText(sent.at(-1)), /End the current Quick Game/);
-});
-
-test('rounds never ping again after the scheduled countdown', async () => {
-  const { client, guild, channel, tick, sent } = mockSetup();
-  await client.gameNight.startNight(guild, channel, { pingRoleId: 'pink' });
-  assert.doesNotMatch(cardText(sent[0]), /<@&pink>/);
-  assert.deepEqual(sent[0].allowedMentions, { parse: [] });
-  await tick();
-  await tick();
-  assert.deepEqual(sent.at(-1).allowedMentions, { parse: [] });
-});
-
-test('the renamed command does not accept the old .gamenight prefix', async () => {
-  const { client, msg } = mockSetup();
   assert.equal(await client.gameNight.command(msg('.gamenight start')), false);
+  for (const command of ['start', 'stop', 'role @tester', 'duration 24h']) {
+    await messageCreate.execute(msg('.quickgame ' + command), client);
+    assert.match(cardText(sent.at(-1)), /quickgame/i);
+  }
   assert.equal(client.gameNight.hasSession('guild'), false);
-  await messageCreate.execute(msg('.quickgame start'), client);
-  assert.equal(client.gameNight.hasSession('guild'), true);
 });
 
-test('bare .quickgame and the start announcement use the Quick Game label', async () => {
-  const { client, msg, sent } = mockSetup();
-  await messageCreate.execute(msg('.quickgame'), client);
-  assert.match(cardText(sent[0]), /How to play Quick Game[\s\S]*`\.quickgame start`/);
-  await messageCreate.execute(msg('.quickgame start'), client);
-  assert.match(cardText(sent[1]), /Quick Game · Round 1\/3/);
+test('announcing posts one role ping, then starts after exactly 60 seconds without another ping', async () => {
+  const { client, guild, tick, sent, delays, config } = mockSetup();
+  const game = client.gameNight;
+  config.pingRoleId = 'notify';
+  guild.roles.cache.set('notify', { id: 'notify', mentionable: true });
+  assert.equal(await game.announce(guild), null);
+  assert.equal(game.state(guild.id).state, 'Announced');
+  assert.equal(game.isChannelActive(guild.id, 'event'), true);
+  assert.deepEqual(delays, [60_000]);
+  assert.equal(sent[0].content, '<@&notify>');
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ['notify'] });
+  assert.ok(JSON.stringify(sent[0].embeds[0].toJSON()).includes(':R>'));
+  await tick();
+  assert.equal(game.state(guild.id).state, 'Active');
+  assert.equal(sent.filter(p => p.content).length, 1);
+  assert.match(cardText(sent.at(-1)), /Round 1/);
+});
+
+test('skipping a countdown starts just once; cancelling a countdown releases the channel', async () => {
+  const { client, guild, sent, timers, tick } = mockSetup();
+  const game = client.gameNight;
+  assert.equal(await game.announce(guild), null);
+  const contenders = await Promise.all([game.startNow(guild), game.startNow(guild)]);
+  assert.equal(contenders.filter(x => x === null).length, 1);
+  assert.equal(game.state(guild.id).state, 'Active');
+  assert.equal(timers.size, 1);
+  await tick();
+  assert.equal(sent.filter(p => p.components?.[0]).length, 1);
+  assert.equal(await game.cancel(guild), null);
+  assert.equal(await game.announce(guild), null);
+  assert.equal(await game.cancel(guild), null);
+  assert.equal(game.isChannelActive(guild.id, 'event'), false);
+  assert.equal(timers.size, 0);
+});
+
+test('a new instance does not replay an announced game or overlap its persisted claim', async () => {
+  const { client, guild, sent } = mockSetup();
+  const prior = client.gameNight;
+  assert.equal(await prior.announce(guild), null);
+  const replacement = new GameNight(client, { config: prior.config, champion: prior.champion });
+  assert.equal(replacement.state(guild.id).state, 'Idle');
+  assert.equal(sent.length, 1);
+  assert.ok(await replacement.startNow(guild));
+  assert.equal(sent.length, 1);
+  await prior.cancel(guild);
+});
+
+test('single-game selection retains each game; random mix still draws three distinct games', () => {
+  const types = ['emoji', 'odd', 'memory', 'anagram', 'double', 'count', 'alpha', 'gap', 'riddle', 'typing'];
+  for (const id of types) assert.deepEqual(pickNightRounds(Math.random, id).map(g => g.id), [id]);
+  assert.equal(new Set(pickNightRounds().map(g => g.id)).size, 3);
 });
 
 function sampleRound(id) {
@@ -238,7 +266,7 @@ test('Phrase Match opens with a visible clue, four mobile-friendly buttons, and 
   const { client, msg, sent, delays } = mockSetup({ rounds: [phrase] });
   let now = 1000;
   client.gameNight.now = () => now;
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   const payload = sent[0];
   assert.match(payload.embeds[0].toJSON().description, /What does this phrase mean\?/);
   assert.match(payload.embeds[0].toJSON().description, /15 seconds/);
@@ -259,7 +287,7 @@ test('Phrase Match opens with a visible clue, four mobile-friendly buttons, and 
 test('Memory Flash keeps its reveal and also gets a full 15-second answer window', async () => {
   const memory = sampleRound('memory');
   const { client, msg, sent, delays, tick } = mockSetup({ rounds: [memory] });
-  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(await client.gameNight.startNow(msg('').guild), null);
   assert.equal(sent[0].components.length, 0);
   assert.deepEqual(delays, [5000]);
   await tick();
@@ -271,7 +299,7 @@ for (const id of ['emoji', 'odd', 'memory', 'anagram', 'double', 'count', 'alpha
   test(`Quick Game playthrough: ${id} opens, accepts choices, reveals and scores fairly`, async () => {
     const game = sampleRound(id);
     const { client, msg, sent, delays, tick, awards } = mockSetup({ rounds: [game] });
-    await messageCreate.execute(msg('.quickgame start'), client);
+    assert.equal(await client.gameNight.startNow(msg('').guild), null);
     if (game.reveal) {
       assert.equal(sent.at(-1).components.length, 0, 'Preview must not allow answers');
       await tick();
@@ -304,4 +332,32 @@ test('.quickgame status shows Champion awards and expiry without pinging anyone'
   assert.equal(sent[0].embeds[0].toJSON().color, 0xF5B942);
   assert.match(cardText(sent[0]), /<@winner>.*expires <t:1800000000:R>/);
   assert.deepEqual(sent[0].allowedMentions, { parse: [] });
+});
+
+test('deleted game channel cancels an announcement without starting or awarding anything', async () => {
+  const { client, sent, guild, tick, awards } = mockSetup();
+  assert.equal(await client.gameNight.announce(guild), null);
+  guild.channels.cache.delete('event');
+  await tick();
+  assert.equal(client.gameNight.state(guild.id).state, 'Cancelled');
+  assert.deepEqual(awards, []);
+  assert.equal(sent.filter(p => p.components?.length).length, 0);
+  assert.ok(sent.some(p => p.embeds?.[0]?.toJSON().title === 'Quick Game cancelled'));
+});
+
+test('wrong and correct choices get private embed feedback only when the round ends', async () => {
+  const { client, guild, tick } = mockSetup({ rounds: [testRounds[0]] });
+  assert.equal(await client.gameNight.startNow(guild), null);
+  const round = client.gameNight.sessions.get(guild.id).round;
+  const a = click(round, 'first'), b = click(round, 'second', 3);
+  const feedback = [];
+  for (const player of [a, b]) {
+    player.interaction.editReply = async payload => feedback.push(payload);
+    await interactionCreate.execute(player.interaction, client);
+  }
+  assert.deepEqual(feedback, []);
+  assert.equal(a.result[0], b.result[0]);
+  await tick();
+  assert.deepEqual(feedback.map(p => p.embeds[0].toJSON().title), ['✓ Correct answer', 'Not quite']);
+  assert.ok(feedback.every(p => p.content === undefined && p.allowedMentions.parse.length === 0));
 });

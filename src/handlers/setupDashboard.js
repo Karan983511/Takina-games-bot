@@ -3,6 +3,7 @@ import {
   PermissionFlagsBits,
 } from 'discord.js';
 import { manageGameNight } from './gameNightPanel.js';
+import { quickCard } from '../games/quickGameCards.js';
 import mongoose from 'mongoose';
 import { isAdmin } from '../booster/utils/validators.js';
 
@@ -28,7 +29,7 @@ export async function postSetupDashboard(message, client) {
     .addFields(
       { name: 'Games', value: `Auto-games: ${games.enabled ? 'on' : 'off'} · ${games.enabledCount} enabled`, inline: true },
       { name: 'Booster Manager', value: 'Custom roles, sharing, rotation, and retention.', inline: true },
-      { name: 'Quick Game', value: 'Weekly starts, ping role, and Champion awards.', inline: true },
+      { name: 'Quick Game', value: 'Manual starts, announcement settings, and Champion awards.', inline: true },
       { name: 'Database', value: database, inline: true },
     )
     .setFooter({ text: 'Status at the time this menu was posted' });
@@ -52,7 +53,8 @@ export async function handleSetupDashboardButton(interaction, client) {
   if (!action || !interaction.isButton()) return;
 
   if (!interaction.guildId || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-    return interaction.reply({ content: 'You need Manage Server to open these controls.', flags: MessageFlags.Ephemeral });
+    const error = 'You need Manage Server to open these controls.';
+    return interaction.reply({ ...(action.command === 'night' ? { embeds: [quickCard('Quick Game', error)], allowedMentions: { parse: [] } } : { content: error }), flags: MessageFlags.Ephemeral });
   }
 
   if (action.command === 'night') return manageGameNight(interaction, client);

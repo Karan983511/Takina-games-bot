@@ -133,7 +133,23 @@ const builders = [
   },
 ];
 
-export function pickNightRounds(random = Math.random) {
+export const nightGameChoices = Object.freeze([
+  { id: 'random', title: 'Random mix (3 rounds)' },
+  { id: 'emoji', title: 'Emoji Decoder' },
+  { id: 'odd', title: 'Odd One Out' },
+  { id: 'memory', title: 'Memory Flash' },
+  { id: 'anagram', title: 'Anagram Dash' },
+  { id: 'double', title: 'Spot the Double' },
+  { id: 'count', title: 'Count It' },
+  { id: 'alpha', title: 'Alphabet Race' },
+  { id: 'gap', title: 'Missing Letter' },
+  { id: 'riddle', title: 'Riddle Rush' },
+  { id: 'typing', title: 'Phrase Match' },
+].map(Object.freeze));
+
+export function pickNightRounds(random = Math.random, gameType = 'random') {
+  const index = nightGameChoices.findIndex(({ id }) => id === gameType) - 1;
+  if (index >= 0) return [builders[index](random)];
   return shuffle(builders, random).slice(0, 3).map((build) => build(random));
 }
 

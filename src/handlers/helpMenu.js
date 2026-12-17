@@ -23,18 +23,12 @@ export function helpPage(page = 'members') {
             '`.setup` or `.bsetup` — Open the setup dashboard',
             '`/setup` — Configure regular games, channels, timing, and rewards',
             '`/bsetup` — Configure booster roles, eligibility, rotation, and logs',
-            '`.quickgame start` — Start three Quick Game rounds picked from ten games',
-            '`.quickgame stop` — End the event early',
+            '`.quickgame` — Open Quick Game controls in the configured admin channel',
           ].join('\n'),
         },
         {
           name: '🏆 Manage Roles',
-          value: [
-            '`.quickgame role ROLE_ID` — Choose the Champion role',
-            '`.quickgame role off` — Turn off future Champion awards',
-            '`.quickgame duration 24h` or `.quickgame duration 7d` — Set how long awards last',
-            '`.quickgame duration default` — Set future awards back to 7 days',
-          ].join('\n'),
+          value: 'Use the Quick Game panel to choose a Champion role, set its duration, or manage active awards.',
         },
       );
   } else {
@@ -43,7 +37,7 @@ export function helpPage(page = 'members') {
         {
           name: '🎮 Quick Game and Loot',
           value: [
-            '`.quickgame status` — Check the score and next automatic start',
+            '`.quickgame status` — Check game status, scores, and Champions',
             'Everyone can answer each round. Each correct answer earns a point.',
             '`.loot` — View and equip or unequip your unlocked reward roles',
           ].join('\n'),

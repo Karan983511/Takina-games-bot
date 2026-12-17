@@ -40,6 +40,11 @@ export default {
     // Start game schedulers for every guild
     client.scheduler.startAll();
     client.gameNight?.startChampionExpiry();
+    try {
+      await client.gameNight?.config?.retireScheduling();
+    } catch (err) {
+      console.warn('[QuickGame] Legacy schedule fields could not be removed; recurring starts remain off.', err.code ?? err.name);
+    }
 
     console.log(`[Takina Games] \u2705 Ready!`);
   },

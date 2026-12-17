@@ -1,297 +1,384 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType,
-  MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+  MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder,
+  TextInputBuilder, TextInputStyle,
 } from 'discord.js';
+import { nightGameChoices } from '../games/nightGames.js';
 import { quickCard } from '../games/quickGameCards.js';
 import { championSummary } from '../services/gameNightChampion.js';
-import { canHostNight, canPingNight, parseWeekly } from '../services/gameNightSchedule.js';
+import { canHostNight, canPingNight, discordTime } from '../services/quickGameConfig.js';
 
-const id = key => `takina_nightpanel_${key}`;
-const row = (...components) => new ActionRowBuilder().addComponents(...components);
-const button = (key, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id(key)).setLabel(label).setStyle(style);
-const field = (key, label, preset, limit, required = true) => {
-  const value = new TextInputBuilder().setCustomId(key).setLabel(label).setStyle(TextInputStyle.Short)
-    .setMaxLength(limit).setRequired(required);
-  if (preset) value.setValue(preset);
-  return row(value);
-};
-
-const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const drafts = new Map();
-const DRAFT_MS = 20 * 60_000;
-const pad = value => String(value).padStart(2, '0');
-const displayTime = value => {
-  const [hour, minute] = value.split(':');
-  return `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
-};
-const options = (key, placeholder, choices, current) => row(new StringSelectMenuBuilder()
-  .setCustomId(id(key)).setPlaceholder(placeholder)
-  .addOptions(choices.map(([value, label]) => ({ value, label, default: value === current }))));
-const dayOptions = weekdays.map(day => [day.slice(0, 3), day]);
-const hours = Array.from({ length: 24 }, (_, h) => [pad(h), displayTime(`${pad(h)}:00`)]);
-const minutes = group => Array.from({ length: 20 }, (_, i) => {
-  const value = pad(group * 20 + i);
-  return [value, value];
-});
-const toPanel = (title, description, components, note) => ({
-  content: null,
-  embeds: [quickCard(title, note ? `${note}\n\n${description}` : description)],
-  components,
-  allowedMentions: { parse: [] },
-});
-
-function schedulePicker(draft, note) {
-  if (draft.editor) {
-    const [hour, minute] = draft.editTime.split(':');
-    const group = draft.minuteGroup;
-    return toPanel(draft.editor === 'time' ? 'Choose earliest start' : 'Choose latest start',
-      `Selected: **${displayTime(draft.editTime)}** (${draft.timeZone}).`, [
-        options('pickHour', 'Choose the hour', hours, hour),
-        options('pickMinuteGroup', 'Choose a minute range', [['0', '00 to 19'], ['1', '20 to 39'], ['2', '40 to 59']], String(group)),
-        options('pickMinute', 'Choose the minute', minutes(group), minute),
-        row(button('pickTimeDone', 'Use this time', ButtonStyle.Primary), button('pickTimeBack', 'Back')),
-      ], note);
-  }
-  return toPanel('Set Quick Game schedule', [
-    `Day: **${dayOptions.find(([id]) => id === draft.weekday)?.[1] ?? draft.weekday}**`,
-    `Earliest: **${displayTime(draft.time)}**`,
-    `Latest: **${draft.endTime ? displayTime(draft.endTime) : 'None (fixed time)'}**`,
-    `Time zone: **${draft.timeZone}**`,
-    'A latest time gives Takina a window to pick from. Nothing changes until you save.',
-  ].join('\n'), [
-    options('pickDay', 'Choose the weekday', dayOptions, draft.weekday),
-    row(button('pickEarliest', 'Earliest start'), button('pickLatest', 'Latest start'), button('pickFixed', 'Use fixed time'), button('pickZone', 'Time zone')),
-    row(button('pickSave', 'Save schedule', ButtonStyle.Success), button('pickCancel', 'Cancel')),
-  ], note);
-}
-
-function draftKey(interaction) {
-  return interaction.message?.id && interaction.user?.id
-    ? `${interaction.guild.id}:${interaction.user.id}:${interaction.message.id}` : null;
-}
-function pruneDrafts(now) {
-  for (const [key, draft] of drafts) if (draft.expiresAt <= now) drafts.delete(key);
-}
-
+const PREFIX = 'takina_nightpanel_';
+const NO_PINGS = { parse: [] };
+const PANEL_TITLE = '🎮 Quick Game control panel';
+const PANEL_WAIT = 'Open a fresh panel with `.quickgame` in the admin channel.';
 const PAGE_SIZE = 8;
+const sessions = new WeakMap();
+
+const row = (...components) => new ActionRowBuilder().addComponents(...components);
+const button = (key, label, style = ButtonStyle.Secondary, disabled = false) =>
+  new ButtonBuilder().setCustomId(PREFIX + key).setLabel(label).setStyle(style).setDisabled(disabled);
+const channelPicker = (key, label) => row(new ChannelSelectMenuBuilder()
+  .setCustomId(PREFIX + key).setPlaceholder(label).addChannelTypes(ChannelType.GuildText));
+const rolePicker = (key, label) => row(new RoleSelectMenuBuilder().setCustomId(PREFIX + key).setPlaceholder(label));
+const message = (embed, components = []) => ({ embeds: [embed], components, allowedMentions: NO_PINGS });
+const notePayload = (text, title = PANEL_TITLE) => message(quickCard(title, text));
+const busy = state => ['Announced', 'Active'].includes(state);
+const asFooter = progress => `Quick Game: ${progress.state}${
+  progress.state === 'Active' && progress.round ? ` · round ${progress.round}/${progress.total}` : ''
+}${progress.finishing ? ' · posting results' : ''}`;
+const channelText = id => id ? `<#${id}>` : 'Not configured';
+const roleText = id => id ? `<@&${id}>` : 'None';
+const gameLabel = id => nightGameChoices.find(item => item.id === id)?.title ?? 'Random mix (3 rounds)';
 const awardKey = award => `${award.userId}:${award.roleId}:${award.expiresAt}`;
-const matchesAward = value => {
-  const found = /^(\d{17,20}):(\d{17,20}):(\d{10,15})$/.exec(value);
-  return found ? { userId: found[1], roleId: found[2], expiresAt: Number(found[3]) } : null;
-};
-function championsPanel(guild, awards, page, canRemove, note = null) {
+const actorCan = (interaction, permission) => interaction.memberPermissions?.has(permission);
+const listAwards = (game, guild) => game.champion.activeAwards?.(guild) ?? Promise.resolve([]);
+
+function stateFor(client, id) {
+  let byGuild = sessions.get(client);
+  if (!byGuild) sessions.set(client, byGuild = new Map());
+  let state = byGuild.get(id);
+  if (!state) byGuild.set(id, state = { queue: Promise.resolve(), panel: null });
+  return state;
+}
+
+function serial(state, work) {
+  const next = state.queue.catch(() => {}).then(work);
+  state.queue = next;
+  return next;
+}
+
+function setupPayload() {
+  return message(quickCard(PANEL_TITLE, 'Choose an admin text channel Takina can view and post embeds in. Then run `.quickgame` there to open the live controls.'),
+    [channelPicker('bootstrapAdmin', 'Choose the admin channel')]);
+}
+
+function mainView(cfg, reward, progress, note, gameChannelUsable) {
+  const status = progress.state;
+  const live = progress.finishing ? ' · posting results' : status === 'Announced' && progress.startsAt ? ` · starts ${discordTime(progress.startsAt)}` :
+    status === 'Active' && progress.round ? ` · round ${progress.round}/${progress.total}` : '';
+  const missing = !gameChannelUsable || !cfg.adminChannelId;
+  const embed = quickCard(PANEL_TITLE, note || (!gameChannelUsable && !busy(status)
+    ? 'Choose a main text channel Takina can view, post in, and send embeds to.'
+    : 'Preview before posting, or start without an announcement.'))
+    .addFields(
+      { name: 'State', value: `**${status}**${live}`, inline: true },
+      { name: 'Game type', value: gameLabel((busy(status) ? progress.gameType : null) ?? cfg.gameType), inline: true },
+      { name: 'Game channel', value: channelText((busy(status) ? progress.channelId : null) ?? cfg.channelId), inline: true },
+      { name: 'Announcement role', value: roleText(cfg.pingRoleId), inline: true },
+      { name: 'Champion reward', value: reward.roleId ? `${roleText(reward.roleId)} · ${reward.durationText ?? '7d'}` : 'None', inline: true },
+      { name: 'Admin channel', value: channelText(cfg.adminChannelId), inline: true },
+    );
+  if (progress.scores) embed.addFields({ name: 'Scoreboard', value: String(progress.scores).slice(0, 1024) });
+  return message(embed, [
+    row(button('preview', 'Preview announcement', ButtonStyle.Secondary, missing || busy(status)),
+      button('announce', 'Announce · 60s', ButtonStyle.Primary, missing || busy(status)),
+      button('start', status === 'Announced' ? 'Skip countdown' : 'Start now', ButtonStyle.Success, status === 'Active' || missing),
+      button('cancel', 'Cancel game', ButtonStyle.Danger, !busy(status) || Boolean(progress.finishing))),
+    row(button('config', 'Game settings'), button('reward', 'Reward settings'),
+      button('championList', 'Manage Champions'), button('refresh', 'Status / refresh')),
+  ]);
+}
+
+function settingsView(cfg, reward, progress, note) {
+  const embed = quickCard('⚙️ Quick Game settings', note || 'Changes apply to the next game. Announcements are always started manually.')
+    .addFields(
+      { name: 'Game type', value: gameLabel(cfg.gameType), inline: true },
+      { name: 'Game channel', value: channelText(cfg.channelId), inline: true },
+      { name: 'Admin channel', value: channelText(cfg.adminChannelId), inline: true },
+      { name: 'Announcement role', value: roleText(cfg.pingRoleId), inline: true },
+    );
+  const controls = [row(button('home', 'Back'), button('clearPing', 'Clear ping role', ButtonStyle.Secondary, busy(progress.state) || !cfg.pingRoleId))];
+  if (!busy(progress.state)) {
+    const types = nightGameChoices;
+    controls.unshift(
+      row(new StringSelectMenuBuilder().setCustomId(PREFIX + 'gameType').setPlaceholder('Choose a game type')
+        .addOptions(types.map(type => ({ value: type.id, label: type.title, default: type.id === (cfg.gameType ?? 'random') })))),
+      channelPicker('gameChannel', 'Choose the main game channel'),
+      channelPicker('adminChannel', 'Choose the admin channel'),
+      rolePicker('pingRole', 'Choose the announcement role'),
+    );
+  }
+  return message(embed, controls);
+}
+
+function rewardView(cfg, reward, progress, note) {
+  const embed = quickCard('🏆 Quick Game reward settings', note || 'Choose a cosmetic role with no extra permissions. Each winner keeps their own expiry.')
+    .addFields(
+      { name: 'Champion role', value: roleText(reward.roleId), inline: true },
+      { name: 'Award duration', value: reward.durationText ?? '7d', inline: true },
+      { name: 'Tie-breaker', value: 'Fastest correct answers', inline: true },
+    );
+  const controls = [row(button('home', 'Back'), button('championList', 'Manage Champions'))];
+  if (!busy(progress.state)) controls.unshift(rolePicker('championRole', 'Choose the cosmetic Champion role'),
+    row(button('duration', 'Set duration'), button('clearChampion', 'Turn off new awards', ButtonStyle.Secondary, !reward.roleId)));
+  return message(embed, controls);
+}
+
+function championsView(guild, awards, page, note) {
   const last = Math.max(0, Math.ceil(awards.length / PAGE_SIZE) - 1);
-  page = Math.max(0, Math.min(last, page));
+  page = Math.min(Math.max(0, page), last);
   const visible = awards.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const rows = [];
-  if (visible.length && canRemove) rows.push(row(new StringSelectMenuBuilder()
-    .setCustomId(id('championChoose')).setPlaceholder('Select one Champion to review removal')
-    .addOptions(visible.map(award => {
-      const member = guild.members.cache?.get(award.userId);
-      const role = guild.roles.cache.get(award.roleId);
-      return {
-        value: awardKey(award),
-        label: (member?.displayName ?? award.userId).slice(0, 100),
-        description: (role?.name ?? 'Champion award').slice(0, 100),
-      };
-    }))));
-  rows.push(row(button(`championPage:${page - 1}`, 'Previous').setDisabled(page === 0),
-    button(`championPage:${page + 1}`, 'Next').setDisabled(page === last),
-    button('championBack', 'Back to setup')));
-  return toPanel('Manage Champions',
-    `**Tracked active awards · ${page + 1}/${last + 1}**\n${championSummary(visible, PAGE_SIZE)}\n\n` +
-      (canRemove ? 'Select a Champion to review removal. Nothing is removed until you confirm.' : 'Manage Roles is required to remove an award.'),
-    rows, note);
+  if (visible.length) rows.push(row(new StringSelectMenuBuilder().setCustomId(PREFIX + 'championChoose')
+    .setPlaceholder('Select an award to review removal')
+    .addOptions(visible.map(award => ({
+      value: awardKey(award),
+      label: (guild.members.cache?.get(award.userId)?.displayName ?? award.userId).slice(0, 100),
+      description: (guild.roles.cache.get(award.roleId)?.name ?? 'Champion award').slice(0, 100),
+    })))));
+  rows.push(row(button(`championPage:${page - 1}`, 'Previous', ButtonStyle.Secondary, page === 0),
+    button(`championPage:${page + 1}`, 'Next', ButtonStyle.Secondary, page === last), button('home', 'Back')));
+  return message(quickCard('🏅 Manage Champions', [
+    note,
+    `**Tracked active awards · ${page + 1}/${last + 1}**\n${championSummary(visible, PAGE_SIZE)}`,
+    'Manage Roles is required to remove an award. Nothing changes until you confirm.',
+  ].filter(Boolean).join('\n\n')), rows);
 }
 
-export function nightPanel(config, reward, note, awards = []) {
-  const status = config.enabled ? 'On' : 'Off';
-  const schedule = config.weekday ? `${config.weekday} · ${config.time}${config.endTime ? `–${config.endTime} (random)` : ''} · ${config.timeZone}` : 'Not set';
-  const subtitle = 'Weekly Quick Game is separate from the regular games and Booster Manager.';
-  const embed = quickCard('Manage Quick Game', note ? `${note}\n\n${subtitle}` : subtitle)
-    .addFields(
-      { name: 'Weekly start', value: `${status} · ${schedule}`, inline: true },
-      { name: 'Quick Game channel', value: config.channelId ? `<#${config.channelId}>` : 'Not set', inline: true },
-      { name: 'Ping role', value: config.pingRoleId ? `<@&${config.pingRoleId}>` : 'None', inline: true },
-      { name: 'Champion role', value: reward.roleId ? `<@&${reward.roleId}>` : 'None', inline: true },
-      { name: 'Winner rule', value: 'One winner · fastest correct answers break score ties', inline: true },
-      { name: 'Role duration', value: reward.durationText ?? '7d', inline: true },
-      { name: 'Current Champions', value: championSummary(awards) },
-    );
-  return {
-    content: null, embeds: [embed],
-    components: [
-      row(new ChannelSelectMenuBuilder().setCustomId(id('channel')).setPlaceholder('Choose the event channel').addChannelTypes(ChannelType.GuildText)),
-      row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the ping role')),
-      row(new RoleSelectMenuBuilder().setCustomId(id('champion')).setPlaceholder('Choose the cosmetic Champion role')),
-      row(button('schedule', 'Set day & time window'), button('toggle', config.enabled ? 'Disable weekly start' : 'Enable weekly start', config.enabled ? ButtonStyle.Danger : ButtonStyle.Success), button('clearPing', 'Clear ping')),
-      row(button('duration', 'Champion duration'), button('championList', 'Manage Champions'), button('clearChampion', 'Turn off awards')),
-    ], allowedMentions: { parse: [] },
+async function render(game, guild, panel) {
+  const [cfg, reward] = await Promise.all([game.config.settings(guild.id), game.champion.settings(guild.id)]);
+  const progress = game.state(guild.id);
+  const withState = payload => {
+    payload.embeds[0].setFooter({ text: asFooter(progress) });
+    return payload;
   };
+  if (panel.page === 'config') return withState(settingsView(cfg, reward, progress, panel.note));
+  if (panel.page === 'reward') return withState(rewardView(cfg, reward, progress, panel.note));
+  if (panel.page === 'champions') return withState(championsView(guild, await listAwards(game, guild), panel.index, panel.note));
+  if (panel.page === 'confirm' && panel.target) return withState(message(
+    quickCard('Remove this Champion award?', `${championSummary([panel.target])}\n\nOnly this person’s tracked award will be removed.`),
+    [row(button(`championRemove:${awardKey(panel.target)}`, 'Confirm removal', ButtonStyle.Danger), button('championList', 'Back'))]));
+  return mainView(cfg, reward, progress, panel.note, canHostNight(guild, guild.channels.cache.get(cfg.channelId)));
+}
+
+function discard(game, guild, state, reason) {
+  const old = state.panel;
+  state.panel = null;
+  game.watchPanel?.(guild.id, null);
+  return old?.message.edit(notePayload(reason)).catch(() => {});
+}
+
+async function refresh(game, guild, state, panel) {
+  if (state.panel !== panel) return;
+  try {
+    const payload = await render(game, guild, panel);
+    if (state.panel === panel) await panel.message.edit(payload);
+  } catch (error) {
+    if ([10003, 10008, 50001, 50013].includes(error?.code) && state.panel === panel) {
+      state.panel = null;
+      game.watchPanel?.(guild.id, null);
+    }
+    throw error;
+  }
+}
+
+// Persistent bot-authored message: editing it doesn't depend on the 15-minute interaction token.
+export async function openQuickGamePanel(msg, client) {
+  const guild = msg.guild;
+  const game = client.gameNight;
+  const say = text => msg.channel.send(notePayload(text)).catch(() => {});
+  if (!guild || !msg.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) return say('You need Manage Server to open Quick Game controls.');
+  const state = stateFor(client, guild.id);
+  return serial(state, async () => {
+    const cfg = await game.config.settings(guild.id);
+    if (!canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
+      return say('No usable Quick Game admin channel is configured. Open `.setup` → **Manage Quick Game** to set one.');
+    }
+    if (msg.channel.id !== cfg.adminChannelId) return say('Open `.quickgame` in ' + channelText(cfg.adminChannelId) + '.');
+    if (state.panel?.channelId === msg.channel.id) {
+      Object.assign(state.panel, { page: 'main', note: null });
+      try { return await refresh(game, guild, state, state.panel); }
+      catch { if (state.panel) throw new Error('Could not refresh the panel.'); }
+    }
+    if (state.panel) await discard(game, guild, state, 'These controls moved. ' + PANEL_WAIT);
+    const panel = { page: 'main', note: null, channelId: msg.channel.id };
+    panel.message = await msg.channel.send(await render(game, guild, panel));
+    state.panel = panel;
+    game.watchPanel?.(guild.id, () => {
+      // Do not await this queue from the engine; actions can themselves change state.
+      void serial(state, () => refresh(game, guild, state, panel)).catch(() => {});
+    });
+  }).catch(() => say('Could not open Quick Game controls. Check Takina’s channel permissions and try again.'));
+}
+
+function actionAllowed(page, action) {
+  if (action === 'home') return page !== 'main';
+  if (action === 'championList') return ['main', 'reward', 'confirm'].includes(page);
+  if (page === 'main') return ['preview', 'announce', 'start', 'cancel', 'refresh', 'config', 'reward'].includes(action);
+  if (page === 'config') return ['gameType', 'gameChannel', 'adminChannel', 'pingRole', 'clearPing'].includes(action);
+  if (page === 'reward') return ['championRole', 'duration', 'saveDuration', 'clearChampion'].includes(action);
+  if (page === 'champions') return action === 'championChoose' || action.startsWith('championPage:');
+  return page === 'confirm' && action.startsWith('championRemove:');
 }
 
 export async function manageGameNight(interaction, client, action = 'open') {
-  const whisper = content => interaction.reply({ embeds: [quickCard('Manage Quick Game', content)], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-  if (!interaction.guild || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+  const whisper = (response) => {
+    const payload = typeof response === 'string' ? notePayload(response) : response;
+    if (interaction.deferred || interaction.replied) return interaction.followUp({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+    return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+  };
+  const guild = interaction.guild;
+  if (!guild || !actorCan(interaction, PermissionFlagsBits.ManageGuild)) {
     return whisper('You need Manage Server to open or change Quick Game controls.');
   }
-  const guild = interaction.guild;
   const game = client.gameNight;
-  const canRemove = interaction.memberPermissions.has(PermissionFlagsBits.ManageRoles);
-  const removal = action === 'championChoose' || action.startsWith('championRemove:');
-  const championActions = ['champion', 'duration', 'saveDuration', 'clearChampion'];
-  if ((championActions.includes(action) || removal) && !canRemove) {
-    return whisper('You need Manage Roles to change Champion settings.');
-  }
-  const key = draftKey(interaction);
-  const now = Date.now();
-  pruneDrafts(now);
-  let draft = key && drafts.get(key);
-  const list = () => game.champion.activeAwards?.(guild) ?? Promise.resolve([]);
-  const view = async note => {
-    const [config, reward, awards] = await Promise.all([game.weekly.settings(guild.id), game.champion.settings(guild.id), list()]);
-    return nightPanel(config, reward, note, awards);
-  };
+  const state = stateFor(client, guild.id);
   try {
     if (action === 'open') {
-      // The entry button is on the public dashboard; keep the initial controls private.
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      return interaction.editReply(await view());
-    }
-    if (action === 'duration' && interaction.isButton()) {
-      const modal = new ModalBuilder().setCustomId(id('saveDuration')).setTitle('Champion role duration')
-        .addComponents(field('duration', '24h, 7d, or default', null, 8));
-      return interaction.showModal(modal);
-    }
-    if (action === 'pickZone' && draft && interaction.isButton()) {
-      const modal = new ModalBuilder().setCustomId(id('pickSaveZone')).setTitle('Quick Game time zone')
-        .addComponents(field('tz', 'Time zone (e.g. Asia/Kolkata)', draft.timeZone, 64));
-      return interaction.showModal(modal);
+      const cfg = await game.config.settings(guild.id);
+      if (canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
+        return await interaction.editReply(notePayload('Open `.quickgame` in ' + channelText(cfg.adminChannelId) + '.'));
+      }
+      return await interaction.editReply(setupPayload());
     }
 
-    if (!interaction.message?.id || (interaction.isModalSubmit?.() && !interaction.isFromMessage?.())) {
-      return whisper('Open a fresh Manage Quick Game panel and try again.');
+    const authored = interaction.message?.author?.id === client.user?.id && !!client.user?.id;
+    if (!authored || !interaction.message?.id) return whisper(PANEL_WAIT);
+
+    if (action === 'bootstrapAdmin') {
+      if (!interaction.isChannelSelectMenu() || !interaction.message.flags?.has(MessageFlags.Ephemeral) ||
+          (interaction.message.interactionMetadata?.user?.id ?? interaction.message.interaction?.user?.id) !== interaction.user.id) {
+        return whisper('Open a fresh **Manage Quick Game** panel from `.setup` to choose the admin channel.');
+      }
+      await interaction.deferUpdate();
+      return await serial(state, async () => {
+        const cfg = await game.config.settings(guild.id);
+        if (canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
+          return await interaction.editReply(notePayload('The admin channel is already set to ' + channelText(cfg.adminChannelId) + '. Run `.quickgame` there.'));
+        }
+        const channelId = interaction.values[0];
+        if (!canHostNight(guild, guild.channels.cache.get(channelId))) {
+          const payload = setupPayload();
+          payload.embeds[0].setDescription('Choose a server text channel where Takina can view, post messages, and send embeds.');
+          return interaction.editReply(payload);
+        }
+        await game.config.save(guild.id, { adminChannelId: channelId });
+        if (state.panel) await discard(game, guild, state, 'These controls moved. ' + PANEL_WAIT);
+        return await interaction.editReply(notePayload('Admin channel saved: ' + channelText(channelId) + '. Run `.quickgame` there.'));
+      });
     }
+
+    const panel = state.panel;
+    if (!panel || panel.message.id !== interaction.message.id || panel.channelId !== interaction.channelId) return whisper(PANEL_WAIT);
+    if (!actionAllowed(panel.page, action)) return whisper('That control is no longer on this page. Try the current controls.');
+    const rewardAction = ['championRole', 'duration', 'saveDuration', 'clearChampion', 'championChoose'].includes(action) ||
+      action.startsWith('championRemove:');
+    if (rewardAction && !actorCan(interaction, PermissionFlagsBits.ManageRoles)) return whisper('You need Manage Roles to change or remove Champion awards.');
+
+    // Opening a modal must be the immediate interaction response.
+    if (action === 'duration' && interaction.isButton()) {
+      if (busy(game.state(guild.id).state)) return whisper('End this Quick Game before changing its reward.');
+      return await interaction.showModal(new ModalBuilder().setCustomId(PREFIX + 'saveDuration').setTitle('Champion reward duration').addComponents(
+        row(new TextInputBuilder().setCustomId('duration').setLabel('1m–30d (e.g. 24h, 7d, or default)')
+          .setStyle(TextInputStyle.Short).setMaxLength(8).setRequired(true))));
+    }
+    if (action === 'preview' && interaction.isButton()) {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try { return await interaction.editReply(message(await game.preview(guild))); }
+      catch { return await interaction.editReply(notePayload('Preview unavailable. Check the game channel, announcement role, and reward settings.')); }
+    }
+
     await interaction.deferUpdate();
-    const done = async msg => interaction.editReply(await view(msg));
-    if (championActions.includes(action) && game.hasSession(guild.id)) return done('End the current Quick Game before changing the reward.');
-    if (action === 'championBack') return done();
-    if (action === 'championList' || action.startsWith('championPage:')) {
-      const page = Number(action.split(':')[1]) || 0;
-      return interaction.editReply(championsPanel(guild, await list(), page, canRemove));
-    }
-    if (action === 'championChoose' && interaction.isStringSelectMenu?.()) {
-      const key = interaction.values[0];
-      const selected = (await list()).find(award => awardKey(award) === key);
-      if (!selected) return interaction.editReply(championsPanel(guild, await list(), 0, canRemove, 'That award changed or expired.'));
-      return interaction.editReply(toPanel('Remove this Champion award?',
-        `${championSummary([selected])}\n\nThis only removes the selected award. Other Champions keep their roles.`,
-        [row(button(`championRemove:${key}`, 'Confirm removal', ButtonStyle.Danger), button('championList', 'Cancel'))]));
-    }
-    if (action.startsWith('championRemove:') && interaction.isButton()) {
-      const target = matchesAward(action.slice('championRemove:'.length));
-      if (!target) return done('That confirmation is no longer valid.');
-      const actor = await guild.members.fetch(interaction.user.id);
-      const result = await game.champion.removeAward(guild, actor, target);
-      return interaction.editReply(championsPanel(guild, await list(), 0, canRemove, result));
-    }
-    const cfg = await game.weekly.settings(guild.id);
-    if (action === 'schedule' && key && interaction.isButton()) {
-      draft = {
-        weekday: cfg.weekday ?? 'Sat', time: cfg.time ?? '20:00', endTime: cfg.endTime ?? null,
-        timeZone: cfg.timeZone ?? 'Asia/Kolkata', expiresAt: now + DRAFT_MS,
-      };
-      drafts.set(key, draft);
-      return interaction.editReply(schedulePicker(draft));
-    }
-    if (action.startsWith('pick')) {
-      if (!draft) return done('That schedule editor expired. Open Set day & time window to try again.');
-      draft.expiresAt = now + DRAFT_MS;
-      const value = interaction.isStringSelectMenu?.() ? interaction.values[0] : null;
-      if (action === 'pickDay' && dayOptions.some(([day]) => day === value)) draft.weekday = value;
-      if (action === 'pickEarliest' || action === 'pickLatest') {
-        draft.editor = action === 'pickEarliest' ? 'time' : 'endTime';
-        draft.editTime = draft[draft.editor] ?? draft.time;
-        draft.minuteGroup = Math.floor(Number(draft.editTime.slice(3)) / 20);
+    return await serial(state, async () => {
+      const cfg = await game.config.settings(guild.id);
+      if (state.panel !== panel || cfg.adminChannelId !== panel.channelId || !canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) return whisper(PANEL_WAIT);
+      if (!actionAllowed(panel.page, action)) return whisper('That control is no longer on this page. Try the current controls.');
+      const done = (note = null) => { panel.note = note; return refresh(game, guild, state, panel); };
+      const progress = game.state(guild.id);
+
+      if (action === 'home' || action === 'refresh') { panel.page = 'main'; return done(); }
+      if (action === 'config' || action === 'reward') { panel.page = action; return done(); }
+      if (action === 'championList' || action.startsWith('championPage:')) {
+        panel.page = 'champions';
+        panel.index = Math.max(0, Number(action.split(':')[1]) || 0);
+        return done();
       }
-      if (draft.editor && action === 'pickHour' && hours.some(([hour]) => hour === value)) draft.editTime = `${value}:${draft.editTime.slice(3)}`;
-      if (draft.editor && action === 'pickMinuteGroup' && ['0', '1', '2'].includes(value)) draft.minuteGroup = Number(value);
-      if (draft.editor && action === 'pickMinute' && minutes(draft.minuteGroup).some(([min]) => min === value)) draft.editTime = `${draft.editTime.slice(0, 2)}:${value}`;
-      if (draft.editor && action === 'pickTimeDone') {
-        draft[draft.editor] = draft.editTime;
-        draft.editor = null;
+      if (action === 'championChoose' && interaction.isStringSelectMenu()) {
+        panel.target = (await listAwards(game, guild)).find(award => awardKey(award) === interaction.values[0]);
+        if (!panel.target) return done('That award changed or expired.');
+        panel.page = 'confirm';
+        panel.targetBy = interaction.user.id;
+        panel.confirmBy = Date.now() + 120_000;
+        return done();
       }
-      if (action === 'pickTimeBack') draft.editor = null;
-      if (action === 'pickFixed') draft.endTime = null;
-      if (action === 'pickSaveZone' && interaction.isModalSubmit()) {
-        const valid = parseWeekly('Saturday', '20:00', interaction.fields.getTextInputValue('tz'));
-        if (!valid) return interaction.editReply(schedulePicker(draft, 'Use a time zone like Asia/Kolkata. Your other selections are unchanged.'));
-        draft.timeZone = valid.timeZone;
-      }
-      if (action === 'pickCancel') {
-        drafts.delete(key);
-        return done('Schedule not changed.');
-      }
-      if (action === 'pickSave') {
-        const weekly = parseWeekly(draft.weekday, draft.time, draft.timeZone, draft.endTime ?? '');
-        if (!weekly) return interaction.editReply(schedulePicker(draft, 'Latest start must be later on the same day. Or choose Use fixed time.'));
-        if (['weekday', 'time', 'endTime', 'timeZone'].every(field => (cfg[field] ?? null) === weekly[field])) {
-          drafts.delete(key);
-          return done('Schedule unchanged.');
+      if (action.startsWith('championRemove:') && interaction.isButton()) {
+        if (!panel.target || action !== `championRemove:${awardKey(panel.target)}` || Date.now() > panel.confirmBy) {
+          panel.page = 'champions';
+          panel.target = null;
+          return done('This confirmation expired. Select the intended award again.');
         }
-        await game.weekly.save(guild.id, { ...weekly, enabled: false });
-        drafts.delete(key);
-        return done('Schedule saved. Enable weekly start when you’re ready.');
+        if (panel.targetBy !== interaction.user.id) return whisper('Only the admin who selected this award can confirm its removal.');
+        const actor = await guild.members.fetch(interaction.user.id);
+        const result = await game.champion.removeAward(guild, actor, panel.target);
+        panel.page = 'champions';
+        panel.target = null;
+        panel.index = 0;
+        return done(result);
       }
-      return interaction.editReply(schedulePicker(draft));
-    }
-    if (action === 'channel' && interaction.isChannelSelectMenu()) {
-      const channelId = interaction.values[0];
-      if (!canHostNight(guild, guild.channels.cache.get(channelId))) return done('Choose a text channel Takina can view, post in, and send embeds to.');
-      await game.weekly.save(guild.id, { channelId, enabled: false });
-      return done('Channel saved. Enable weekly start when you’re ready.');
-    }
-    if (action === 'ping' && interaction.isRoleSelectMenu()) {
-      const role = guild.roles.cache.get(interaction.values[0]);
-      if (!role || role.id === guild.id || role.managed) return done('Choose a regular server role, not @everyone or a bot-managed role.');
-      if (!canPingNight(guild, role, guild.channels.cache.get(cfg.channelId))) {
-        return done('For a private ping role, choose the event channel first and grant Takina the role-mention permission in that channel.');
+      if (['announce', 'start', 'cancel'].includes(action) && interaction.isButton()) {
+        if (action === 'cancel' && progress.finishing) return done('Results are already being posted.');
+        const method = { announce: 'announce', start: 'startNow', cancel: 'cancel' }[action];
+        return done(await game[method](guild) ?? null);
       }
-      const reward = await game.champion.settings(guild.id);
-      if (reward.roleId === role.id) return done('Choose a separate ping role, not the Champion role.');
-      await game.weekly.save(guild.id, { pingRoleId: role.id, enabled: false });
-      return done('Ping role saved. Enable weekly start when you’re ready.');
-    }
-    if (action === 'clearPing') {
-      await game.weekly.save(guild.id, { pingRoleId: null });
-      return done('Weekly starts no longer ping a role.');
-    }
-    if (action === 'toggle') {
-      if (!cfg.enabled) {
-        if (!cfg.weekday || !cfg.time || !cfg.timeZone || !canHostNight(guild, guild.channels.cache.get(cfg.channelId))) {
-          return done('Set the day, time, and event channel first.');
+      if (busy(progress.state)) return done('End this Quick Game before changing its settings.');
+
+      if (action === 'gameType' && interaction.isStringSelectMenu()) {
+        const gameType = interaction.values[0];
+        if (gameType !== 'random' && !nightGameChoices.some(item => item.id === gameType)) return done('Choose an available game type.');
+        await game.config.save(guild.id, { gameType });
+        return done('Game type saved.');
+      }
+      if (['gameChannel', 'adminChannel'].includes(action) && interaction.isChannelSelectMenu()) {
+        const value = interaction.values[0];
+        const channel = guild.channels.cache.get(value);
+        if (!canHostNight(guild, channel)) return done('Choose a server text channel where Takina can view, post messages, and send embeds.');
+        if (action === 'adminChannel') {
+          if (value === cfg.adminChannelId) return done('Admin channel unchanged.');
+          await game.config.save(guild.id, { adminChannelId: value });
+          return discard(game, guild, state, 'Controls moved to ' + channelText(value) + '. Run `.quickgame` there.');
         }
-        if (cfg.pingRoleId && !canPingNight(guild, guild.roles.cache.get(cfg.pingRoleId), guild.channels.cache.get(cfg.channelId))) {
-          return done('Make sure Takina can mention the selected role in this channel, or clear the ping role.');
+        if (cfg.pingRoleId && !canPingNight(guild, guild.roles.cache.get(cfg.pingRoleId), channel)) {
+          return done('Takina cannot mention the existing announcement role there. Clear the announcement role first or adjust the channel’s permissions.');
         }
+        await game.config.save(guild.id, { channelId: value });
+        return done('Main game channel saved.');
       }
-      await game.weekly.save(guild.id, { enabled: !cfg.enabled });
-      return done(cfg.enabled ? 'Weekly starts are off.' : 'Weekly starts are on.');
-    }
-    const actor = await guild.members.fetch(interaction.user.id);
-    if (action === 'champion' && interaction.isRoleSelectMenu()) {
-      if (cfg.pingRoleId === interaction.values[0]) return done('Choose a separate cosmetic Champion role, not the ping role.');
-      return done(await game.champion.configure(guild, actor, interaction.values[0]));
-    }
-    if (action === 'clearChampion') return done(await game.champion.configure(guild, actor, 'off'));
-    if (action === 'saveDuration' && interaction.isModalSubmit()) {
-      return done(await game.champion.setDuration(guild, actor, interaction.fields.getTextInputValue('duration').trim()));
-    }
-    return done('Unknown Quick Game action.');
+      if (action === 'pingRole' && interaction.isRoleSelectMenu()) {
+        const value = interaction.values[0];
+        const role = guild.roles.cache.get(value);
+        if (!role || role.managed || role.id === guild.id) return done('Choose a normal server role, not @everyone or a managed role.');
+        if ((await game.champion.settings(guild.id)).roleId === value) return done('Choose a different role from the Champion reward.');
+        if (!canPingNight(guild, role, guild.channels.cache.get(cfg.channelId))) {
+          return done('Set the main channel first, then choose a role Takina can mention there.');
+        }
+        await game.config.save(guild.id, { pingRoleId: value });
+        return done('Announcement role saved.');
+      }
+      if (action === 'clearPing' && interaction.isButton()) {
+        await game.config.save(guild.id, { pingRoleId: null });
+        return done('Announcements will not ping a role.');
+      }
+      if (action === 'championRole' && interaction.isRoleSelectMenu()) {
+        if (cfg.pingRoleId === interaction.values[0]) return done('Choose a cosmetic role separate from the announcement role.');
+        return done(await game.champion.configure(guild, await guild.members.fetch(interaction.user.id), interaction.values[0]));
+      }
+      if (action === 'clearChampion' && interaction.isButton()) {
+        return done(await game.champion.configure(guild, await guild.members.fetch(interaction.user.id), 'off'));
+      }
+      if (action === 'saveDuration' && interaction.isModalSubmit()) {
+        return done(await game.champion.setDuration(guild, await guild.members.fetch(interaction.user.id),
+          interaction.fields.getTextInputValue('duration').trim()));
+      }
+      return whisper('That Quick Game control is unavailable. Try the current controls.');
+    });
   } catch {
-    const message = 'Could not open or save Quick Game settings. Try again.';
-    return interaction.deferred ? interaction.editReply({ content: null, embeds: [quickCard('Manage Quick Game', message)], allowedMentions: { parse: [] } }).catch(() => {}) : whisper(message).catch(() => {});
+    const payload = notePayload('Could not complete that action. Check Takina’s permissions and try again.');
+    if (action === 'open' && interaction.deferred) return interaction.editReply(payload).catch(() => {});
+    return whisper(payload);
   }
 }
 
-export const nightPanelAction = customId => customId?.startsWith(id('')) ? customId.slice(id('').length) : null;
+export const nightPanelAction = customId => typeof customId === 'string' && customId.startsWith(PREFIX) ?
+  customId.slice(PREFIX.length) || null : null;

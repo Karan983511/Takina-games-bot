@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import { quickCard } from '../games/quickGameCards.js';
 import { nightEmbed, nightGameChoices, createQuickGamePicker, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 import { canHostNight, canPingNight, createQuickGameConfig, discordTime } from '../services/quickGameConfig.js';
@@ -12,6 +12,7 @@ const ANSWER_TIME_MS = QUICK_GAME_ANSWER_SECONDS * 1000;
 const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
 const COUNTDOWN_MS = 60_000;
+const PRACTICE_COOLDOWN_MS = 2 * 60_000;
 const REJECTION_COOLDOWN_MS = 15_000;
 // Five rounds plus the countdown fit within this lease, with room for I/O.
 // It prevents overlap during deployment; orphaned games are never resumed.
@@ -44,6 +45,7 @@ export class GameNight {
     this.launching = new Set();
     this.watchers = new Map();
     this.rejectionAt = new Map();
+    this.practiceUntil = new Map();
     this.chooseRounds = chooseRounds;
     this.champion = champion;
     this.freshQuestions = freshQuestions;
@@ -67,10 +69,10 @@ export class GameNight {
   state(guildId) {
     const session = this.sessions.get(guildId);
     if (!session) return this.last.get(guildId) ?? { state: 'Idle' };
-    const { phase, channel, startsAt, gameType, index, rounds, finishing } = session;
+    const { phase, channel, startsAt, gameType, index, rounds, finishing, practice } = session;
     return phase === 'Announced'
       ? { state: phase, channelId: channel.id, startsAt, gameType }
-      : { state: phase, channelId: channel.id, gameType, round: index + 1, total: rounds.length,
+      : { state: phase, channelId: channel.id, gameType, round: index + 1, total: rounds.length, practice,
           scores: this.scoreboard(session, '\n'), finishing: Boolean(finishing) };
   }
 
@@ -103,6 +105,7 @@ export class GameNight {
       .catch(() => null);
     status.addFields(
       { name: 'State', value: current.state, inline: true },
+      ...(current.channelId ? [{ name: 'Mode', value: current.practice ? 'Just for fun · No roles' : 'Champion event', inline: true }] : []),
       ...(current.gameType ? [{ name: 'Game', value: gameTitle(current.gameType), inline: true }] : []),
       ...(current.scores ? [{ name: 'Scoreboard', value: current.scores }] : []),
       { name: '🏆 Current Champions', value: awards === null ? 'Couldn’t load the awards right now.' : championSummary(awards ?? []) },
@@ -114,14 +117,24 @@ export class GameNight {
     const match = message.content.trim().match(COMMAND);
     if (!match || !message.guild) return false;
     const action = match[1]?.trim().toLowerCase();
+    const say = text => message.channel.send({ embeds: [quickCard('🎮 Quick Game', text)], allowedMentions: NO_PINGS });
     try {
       if (!action) await openQuickGamePanel(message, this.client);
       else if (action === 'status') {
         await message.channel.send({ embeds: [await this.status(message.guild)], allowedMentions: NO_PINGS });
+      } else if (action === 'start') {
+        const error = await this.launch(message.guild, false, { practice: true, originChannelId: message.channel.id });
+        if (error) await say(error);
+      } else if (action === 'reward') {
+        if (!message.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
+          await say('You need Manage Server to start a Champion event. Use `.quickgame start` for a no-reward game.');
+        } else {
+          const error = await this.startNow(message.guild);
+          if (error) await say(error);
+          else await say('Champion event started in the configured game channel.');
+        }
       } else {
-        await message.channel.send({ embeds: [quickCard('🎮 Quick Game',
-          'Use `.quickgame` in the configured admin channel for controls, or `.quickgame status` to see the game.')],
-          allowedMentions: NO_PINGS });
+        await say('Use `.quickgame start` in the game channel for a casual game, or `.quickgame status` to see the game. Admins can use `.quickgame reward` for a Champion event.');
       }
     } catch {
       await message.channel.send({ embeds: [quickCard('Quick Game unavailable',
@@ -142,8 +155,13 @@ export class GameNight {
     return guild.roles.cache.get(roleId);
   }
 
-  async plan(guild, ping) {
+  async plan(guild, ping, { practice = false, originChannelId } = {}) {
     const cfg = await this.config.settings(guild.id);
+    if (practice && (!cfg.channelId || originChannelId !== cfg.channelId)) {
+      return { error: cfg.channelId
+        ? 'Play casual Quick Game in <#' + cfg.channelId + '> with `.quickgame start`.'
+        : 'An admin needs to configure a game channel before members can start Quick Game.' };
+    }
     const channel = await this.getChannel(guild, cfg.channelId);
     if (!canHostNight(guild, channel)) return { error:
       'Choose a valid game channel where Takina can view, send messages, and embed links.' };
@@ -151,8 +169,8 @@ export class GameNight {
     if (ping && cfg.pingRoleId && !canPingNight(guild, role, channel)) {
       return { error: 'Takina cannot ping the selected role here. Pick another announcement role or clear it.' };
     }
-    const reward = await this.champion.settings(guild.id);
-    return { channel, role, reward, gameType: cfg.gameType || 'random' };
+    const reward = practice ? {} : await this.champion.settings(guild.id);
+    return { channel, role, reward, gameType: practice ? 'random' : cfg.gameType || 'random' };
   }
 
   announcement(plan, startsAt, preview = false) {
@@ -177,7 +195,7 @@ export class GameNight {
 
   startNow(guild) { return this.launch(guild, false); }
 
-  async launch(guild, countdown) {
+  async launch(guild, countdown, { practice = false, originChannelId } = {}) {
     const guildId = guild.id;
     if (this.launching.has(guildId)) return 'Quick Game is processing another action. Try again in a moment.';
     this.launching.add(guildId);
@@ -185,12 +203,15 @@ export class GameNight {
     try {
       const running = this.sessions.get(guildId);
       if (running) {
-        if (!countdown && running.phase === 'Announced') return await this.activate(running);
+        if (!practice && !countdown && running.phase === 'Announced') return await this.activate(running);
         return 'A Quick Game is already announced or active in this server.';
       }
-      const plan = await this.plan(guild, countdown);
+      const plan = await this.plan(guild, countdown, { practice, originChannelId });
       if (plan.error) return plan.error;
       const { channel, role, gameType } = plan;
+      if (practice && (this.practiceUntil.get(guildId) ?? 0) > this.now()) {
+        return `Another casual game can start ${discordTime(this.practiceUntil.get(guildId))}.`;
+      }
       const rounds = this.chooseRounds(Math.random, gameType, guildId);
       if (!rounds?.length) return 'No rounds are available for that game type.';
       const token = randomUUID();
@@ -203,12 +224,13 @@ export class GameNight {
         return 'A regular Takina game is still running here. Wait for it to finish before starting Quick Game.';
       }
       session = {
-        guildId, guild, channel, gameType, rounds, token, leaseEndsAt, index: 0,
+        guildId, guild, channel, gameType, rounds, token, leaseEndsAt, practice, index: 0,
         phase: countdown ? 'Announced' : 'Active', scores: new Map(), speeds: new Map(),
         round: null, timer: null,
       };
       this.sessions.set(guildId, session);
-      if (rounds.some(round => round.id === 'riddle')) this.warmFreshQuestions();
+      if (practice) this.practiceUntil.set(guildId, this.now() + PRACTICE_COOLDOWN_MS);
+      else if (rounds.some(round => round.id === 'riddle')) this.warmFreshQuestions();
       if (!countdown) {
         this.notifyPanel(guildId);
         return await this.openRound(session);
@@ -287,7 +309,7 @@ export class GameNight {
     this.clearTimer(session.timer);
     this.sessions.delete(session.guildId);
     this.last.set(session.guildId, {
-      state: phase, channelId: session.channel.id, gameType: session.gameType,
+      state: phase, channelId: session.channel.id, gameType: session.gameType, practice: session.practice,
       scores: this.scoreboard(session, '\n'),
     });
     this.notifyPanel(session.guildId);
@@ -322,7 +344,7 @@ export class GameNight {
     }
     const local = session.rounds[session.index];
     let game = local;
-    if (local.id === 'riddle') {
+    if (!session.practice && local.id === 'riddle') {
       try { game = this.freshQuestions.take() ?? local; }
       catch { /* Keep the local puzzle. */ }
     }
@@ -337,7 +359,7 @@ export class GameNight {
       }
       const roundCard = phase => nightEmbed(game, phase).setAuthor({
         name: `Quick Game · Round ${session.index + 1}/${session.rounds.length}`,
-      }).setFooter({ text: 'One answer per player · Results at timeout · Speed breaks ties' });
+      }).setFooter({ text: session.practice ? 'Just for fun · One answer per player · No roles' : 'One answer per player · Results at timeout · Speed breaks ties' });
       const msg = await session.channel.send({
         embeds: [roundCard(state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
       });
@@ -437,7 +459,7 @@ export class GameNight {
     }).slice(0, 1);
     if (last) {
       const winner = winners[0];
-      const award = winner ? await this.champion.award(session.guild, winners)
+      const award = winner && !session.practice ? await this.champion.award(session.guild, winners)
         .catch(() => 'The score is final, but I could not verify the Champion award.')
         : 'No role awarded this session.';
       if (this.sessions.get(session.guildId) !== session) return;
@@ -445,16 +467,17 @@ export class GameNight {
         { name: 'Final scoreboard', value: this.scoreboard(session, '\n') },
         { name: `Final round: ${round.game.title}`, value: embed.data.description },
       );
-      const champion = quickCard('🏆 Quick Game Champion', winner
-        ? `Congratulations, <@${winner}>! You’re the Quick Game Champion.${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`
-        : 'No winner this session.')
-        .addFields({ name: 'Champion reward', value: award || 'No role awarded this session.' });
+      const champion = quickCard(session.practice ? '🏆 Casual Quick Game winner' : '🏆 Quick Game Champion', winner
+        ? `Congratulations, <@${winner}>! ${session.practice ? 'You won the casual game.' : 'You’re the Quick Game Champion.'}${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`
+        : 'No winner this session.');
+      if (session.practice) champion.setFooter({ text: 'Just for fun · No role rewards or pings' });
+      else champion.addFields({ name: 'Champion reward', value: award || 'No role awarded this session.' });
       try {
         await session.channel.send({ embeds: [results], allowedMentions: NO_PINGS, ...this.sendKey(session, 'r') });
         if (this.sessions.get(session.guildId) !== session) return;
         await session.channel.send({
           embeds: [champion], ...this.sendKey(session, 'w'),
-          ...(winner ? { content: `<@${winner}>`, allowedMentions: { parse: [], users: [winner] } } : { allowedMentions: NO_PINGS }),
+          ...(winner && !session.practice ? { content: `<@${winner}>`, allowedMentions: { parse: [], users: [winner] } } : { allowedMentions: NO_PINGS }),
         });
       } catch {
         // A channel that cannot accept the results should not receive a winner ping.
@@ -491,6 +514,7 @@ export class GameNight {
     const session = this.sessions.get(guildId);
     this.watchers.delete(guildId);
     this.rejectionAt.delete(guildId);
+    this.practiceUntil.delete(guildId);
     this.last.delete(guildId);
     if (!session) return;
     this.clearTimer(session.timer);

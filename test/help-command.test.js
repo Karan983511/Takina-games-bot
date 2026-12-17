@@ -40,8 +40,8 @@ test('.help opens Members with exactly one Admin help button; .type no longer op
   assert.equal(menu.components[0].toJSON().components.length, 1);
   assert.equal(buttonOf(menu).label, 'Admin help');
   const fields = embed.fields.map(({ value }) => value).join('\n');
-  for (const name of ['.quickgame status', '.role setup', '.loot']) assert.ok(fields.includes('`' + name + '`'), name);
-  for (const name of ['.quickgame start', '/setup', '/bsetup']) assert.ok(!fields.includes('`' + name + '`'), name);
+  for (const name of ['.quickgame start', '.quickgame status', '.role setup', '.loot']) assert.ok(fields.includes('`' + name + '`'), name);
+  for (const name of ['.quickgame reward', '/setup', '/bsetup']) assert.ok(!fields.includes('`' + name + '`'), name);
   assert.deepEqual(await runCommand('.type'), []);
 });
 
@@ -54,7 +54,7 @@ test('the single button edits the public help message to Admins and back to Memb
   assert.equal(buttonOf(admins).label, 'Member help');
   const fields = adminEmbed.fields.map(({ value }) => value).join('\n');
   for (const name of [
-    '.quickgame', '.setup', '.bsetup', '/setup', '/bsetup',
+    '.quickgame', '.quickgame reward', '.setup', '.bsetup', '/setup', '/bsetup',
   ]) assert.ok(fields.includes('`' + name + '`'), name);
   assert.match(adminEmbed.description, /permissions/);
   assert.doesNotMatch(fields, /\.quickgame (start|stop|role|duration)/);

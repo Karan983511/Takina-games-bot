@@ -67,7 +67,7 @@ function mainView(cfg, reward, progress, note, gameChannelUsable) {
       { name: 'Game type', value: gameLabel((busy(status) ? progress.gameType : null) ?? cfg.gameType), inline: true },
       { name: 'Game channel', value: channelText((busy(status) ? progress.channelId : null) ?? cfg.channelId), inline: true },
       { name: 'Announcement role', value: roleText(cfg.pingRoleId), inline: true },
-      { name: 'Champion reward', value: reward.roleId ? `${roleText(reward.roleId)} · ${reward.durationText ?? '7d'}` : 'None', inline: true },
+      { name: 'Champion reward', value: busy(status) && progress.practice ? 'Casual game · No role reward' : reward.roleId ? `${roleText(reward.roleId)} · ${reward.durationText ?? '7d'}` : 'None', inline: true },
       { name: 'Admin channel', value: channelText(cfg.adminChannelId), inline: true },
     );
   if (progress.scores) embed.addFields({ name: 'Scoreboard', value: String(progress.scores).slice(0, 1024) });

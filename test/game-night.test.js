@@ -197,7 +197,7 @@ test('no points means no champion award', async () => {
 test('retired command aliases cannot start or configure a game', async () => {
   const { client, msg, sent } = mockSetup();
   assert.equal(await client.gameNight.command(msg('.gamenight start')), false);
-  for (const command of ['start', 'stop', 'role @tester', 'duration 24h']) {
+  for (const command of ['stop', 'role @tester', 'duration 24h']) {
     await messageCreate.execute(msg('.quickgame ' + command), client);
     assert.match(cardText(sent.at(-1)), /quickgame/i);
   }
@@ -434,4 +434,74 @@ test('a failed optional fetch leaves the local riddle playable immediately', asy
   assert.equal(await client.gameNight.startNow(guild), null);
   assert.match(cardText(sent.at(-1)), /Sample round/);
   assert.equal(client.gameNight.sessions.get(guild.id).round.game, riddle);
+});
+
+test('a member can start a casual five-round game without consulting rewards or sending pings', async () => {
+  const { client, msg, tick, sent, awards, config } = mockSetup({ rounds: null, freshQuestions: {
+    refill: async () => assert.fail('Casual games must not use the external question feed'),
+    take: () => assert.fail('Casual games must use bundled questions'),
+  } });
+  client.gameNight.champion.settings = async () => assert.fail('Casual games do not consult reward config');
+  config.gameType = 'typing';
+  config.pingRoleId = 'notify';
+  await messageCreate.execute(msg('.quickgame start', { permissions: new PermissionsBitField() }), client);
+  const session = client.gameNight.sessions.get('guild');
+  assert.ok(session);
+  assert.equal(session.practice, true);
+  assert.equal(session.rounds.length, 5);
+  assert.equal(new Set(session.rounds.map(game => game.id)).size, 5);
+  for (let index = 0; index < 5; index++) {
+    if (session.round.game.reveal) await tick();
+    await interactionCreate.execute(click(session.round, '111').interaction, client);
+    await tick();
+    if (index < 4) await tick();
+  }
+  assert.deepEqual(awards, []);
+  assert.equal(client.gameNight.state('guild').practice, true);
+  assert.match(cardText(sent.at(-1)), /Casual Quick Game winner/);
+  assert.match(cardText(sent.at(-1)), /No role rewards or pings/);
+  assert.ok(sent.every(post => !post.content));
+});
+
+test('casual starts are limited to the game channel and cannot skip a Champion countdown', async () => {
+  const { client, msg, other, guild, sent, timers } = mockSetup();
+  const member = { permissions: new PermissionsBitField() };
+  await messageCreate.execute(msg('.quickgame start', { ...member, channel: other }), client);
+  assert.match(cardText(sent.at(-1)), /Play casual Quick Game in <#event>/);
+  assert.equal(client.gameNight.state(guild.id).state, 'Idle');
+  assert.equal(await client.gameNight.announce(guild), null);
+  await messageCreate.execute(msg('.quickgame start', member), client);
+  assert.match(cardText(sent.at(-1)), /already announced or active/);
+  assert.equal(client.gameNight.state(guild.id).state, 'Announced');
+  assert.equal(timers.size, 1);
+});
+
+test('only Manage Server can start a Champion event by shortcut, from another channel', async () => {
+  const { client, msg, other, sent, tick, awards } = mockSetup({ rounds: [testRounds[0]] });
+  await messageCreate.execute(msg('.quickgame reward', { channel: other, permissions: new PermissionsBitField() }), client);
+  assert.match(cardText(sent.at(-1)), /Manage Server/);
+  assert.equal(client.gameNight.hasSession('guild'), false);
+  await messageCreate.execute(msg('.quickgame reward', { channel: other }), client);
+  const game = client.gameNight.sessions.get('guild');
+  assert.equal(game.practice, false);
+  assert.equal(game.channel.id, 'event');
+  assert.match(cardText(sent[1]), /Round 1\/1/);
+  assert.equal(sent[1].channel, 'event');
+  assert.equal(sent[2].channel, 'normal');
+  await interactionCreate.execute(click(game.round, '111').interaction, client);
+  await tick();
+  assert.deepEqual(awards, [['111']]);
+  assert.equal(sent.at(-1).content, '<@111>');
+});
+
+test('casual cooldown does not block the admin reward shortcut', async () => {
+  const { client, msg, sent, guild, other } = mockSetup();
+  await messageCreate.execute(msg('.quickgame start', { permissions: new PermissionsBitField() }), client);
+  assert.equal(await client.gameNight.cancel(guild), null);
+  await messageCreate.execute(msg('.quickgame start', { permissions: new PermissionsBitField() }), client);
+  assert.match(cardText(sent.at(-1)), /Another casual game can start/);
+  assert.equal(client.gameNight.hasSession('guild'), false);
+  await messageCreate.execute(msg('.quickgame reward', { channel: other }), client);
+  assert.equal(client.gameNight.state(guild.id).practice, false);
+  assert.equal(client.gameNight.state(guild.id).state, 'Active');
 });

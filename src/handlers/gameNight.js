@@ -13,7 +13,6 @@ const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
 const COUNTDOWN_MS = 60_000;
 const PRACTICE_COOLDOWN_MS = 2 * 60_000;
-const REJECTION_COOLDOWN_MS = 15_000;
 // Five rounds plus the countdown fit within this lease, with room for I/O.
 // It prevents overlap during deployment; orphaned games are never resumed.
 const LEASE_MS = 5 * 60_000;
@@ -44,7 +43,6 @@ export class GameNight {
     this.last = new Map();
     this.launching = new Set();
     this.watchers = new Map();
-    this.rejectionAt = new Map();
     this.practiceUntil = new Map();
     this.chooseRounds = chooseRounds;
     this.champion = champion;
@@ -116,31 +114,60 @@ export class GameNight {
   async command(message) {
     const match = message.content.trim().match(COMMAND);
     if (!match || !message.guild) return false;
+    const { guild, channel } = message;
     const action = match[1]?.trim().toLowerCase();
-    const say = text => message.channel.send({ embeds: [quickCard('🎮 Quick Game', text)], allowedMentions: NO_PINGS });
+    const say = text => channel.send({ embeds: [quickCard('🎮 Quick Game', text)], allowedMentions: NO_PINGS });
+    const react = async emoji => { try { await message.react?.(emoji); } catch { /* No public fallback in the game channel. */ } };
+    let inGameChannel;
     try {
-      if (!action) await openQuickGamePanel(message, this.client);
-      else if (action === 'status') {
-        await message.channel.send({ embeds: [await this.status(message.guild)], allowedMentions: NO_PINGS });
-      } else if (action === 'start') {
-        const error = await this.launch(message.guild, false, { practice: true, originChannelId: message.channel.id });
-        if (error) await say(error);
+      if (action === 'start') {
+        await say('Use `.qg` to open Quick Game.');
+        return true;
+      }
+      const cfg = await this.config.settings(guild.id);
+      inGameChannel = channel.id === cfg.channelId || this.isChannelActive(guild.id, channel.id);
+      if (!action) {
+        if (inGameChannel && (cfg.adminChannelId !== channel.id || !message.member?.permissions?.has(PermissionFlagsBits.ManageGuild))) await react('🎮');
+        else await openQuickGamePanel(message, this.client);
+      } else if (action === 'status') {
+        await channel.send({ embeds: [await this.status(guild)], allowedMentions: NO_PINGS });
       } else if (action === 'reward') {
         if (!message.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
-          await say('You need Manage Server to start a Champion event. Use `.quickgame start` for a no-reward game.');
+          if (inGameChannel) await react('⛔');
+          else await say('You need Manage Server to announce a Champion event.');
         } else {
-          const error = await this.startNow(message.guild);
-          if (error) await say(error);
-          else await say('Champion event started in the configured game channel.');
+          const error = await this.announce(guild);
+          if (inGameChannel) {
+            await react(error ? '⚠️' : '✅');
+            if (error) await this.reportIssue(guild, error, channel.id);
+          } else {
+            await say(error || `Champion event announced in <#${this.state(guild.id).channelId}>. It starts after the 60-second countdown.`);
+          }
+        }
+      } else if (inGameChannel) await react('🎮');
+      else await say('Use `.qg` to play or `.quickgame status` to check scores. Admins can use `.quickgame reward` to announce a Champion event.');
+    } catch {
+      if (inGameChannel !== false) {
+        await react('⚠️');
+        if (action === 'reward' && message.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
+          await this.reportIssue(guild, 'I couldn’t open Quick Game. Check the channel configuration and Takina’s permissions.', channel.id);
         }
       } else {
-        await say('Use `.quickgame start` in the game channel for a casual game, or `.quickgame status` to see the game. Admins can use `.quickgame reward` for a Champion event.');
+        await say('I couldn’t open Quick Game. Check the channel configuration and Takina’s permissions.').catch(() => {});
       }
-    } catch {
-      await message.channel.send({ embeds: [quickCard('Quick Game unavailable',
-        'I couldn’t open Quick Game. Check my channel permissions and try again.')], allowedMentions: NO_PINGS }).catch(() => {});
     }
     return true;
+  }
+
+  async reportIssue(guild, reason, gameChannelId) {
+    console.warn('[QuickGame]', reason);
+    try {
+      const cfg = await this.config.settings(guild.id);
+      if (!cfg.adminChannelId || cfg.adminChannelId === cfg.channelId || cfg.adminChannelId === gameChannelId) return;
+      const admin = await this.getChannel(guild, cfg.adminChannelId);
+      if (!canHostNight(guild, admin)) return;
+      await admin.send({ embeds: [quickCard('Quick Game notice', reason)], allowedMentions: NO_PINGS });
+    } catch { /* The console already has a non-sensitive diagnostic. */ }
   }
 
   async getChannel(guild, channelId) {
@@ -159,11 +186,11 @@ export class GameNight {
     const cfg = await this.config.settings(guild.id);
     if (practice && (!cfg.channelId || originChannelId !== cfg.channelId)) {
       return { error: cfg.channelId
-        ? 'Play casual Quick Game in <#' + cfg.channelId + '> with `.quickgame start`.'
-        : 'An admin needs to configure a game channel before members can start Quick Game.' };
+        ? 'Play casual Quick Game in <#' + cfg.channelId + '> with `.qg`.'
+        : 'Casual Quick Game isn’t available here yet.' };
     }
     const channel = await this.getChannel(guild, cfg.channelId);
-    if (!canHostNight(guild, channel)) return { error:
+    if (!canHostNight(guild, channel)) return { error: practice ? 'Casual Quick Game isn’t available in this channel right now.' :
       'Choose a valid game channel where Takina can view, send messages, and embed links.' };
     const role = ping && cfg.pingRoleId ? await this.getRole(guild, cfg.pingRoleId) : null;
     if (ping && cfg.pingRoleId && !canPingNight(guild, role, channel)) {
@@ -182,7 +209,7 @@ export class GameNight {
         { name: 'Reward', value: reward?.roleId ? `<@&${reward.roleId}>${reward.durationText ? ` for ${reward.durationText}` : ''}` : 'No role reward', inline: true },
         { name: 'Starts', value: discordTime(startsAt), inline: true },
       );
-    card.setFooter({ text: preview ? 'Only a preview • No announcement or ping sent' : 'A bot restart cancels this countdown.' });
+    card.setFooter({ text: preview ? 'Only a preview • No announcement or ping sent' : 'Starts automatically' });
     return card;
   }
 
@@ -194,6 +221,8 @@ export class GameNight {
   announce(guild) { return this.launch(guild, true); }
 
   startNow(guild) { return this.launch(guild, false); }
+
+  startCasual(guild, channelId) { return this.launch(guild, false, { practice: true, originChannelId: channelId }); }
 
   async launch(guild, countdown, { practice = false, originChannelId } = {}) {
     const guildId = guild.id;
@@ -217,7 +246,8 @@ export class GameNight {
       const token = randomUUID();
       const leaseEndsAt = this.now() + LEASE_MS;
       if (!await this.config.claim(guildId, token, leaseEndsAt)) {
-        return 'Another Quick Game was just launched, or this bot recently restarted during one. Try again in a few minutes.';
+        return practice ? 'Quick Game isn’t ready just yet. Try again in a moment.' :
+          'Another Quick Game was just launched, or this bot recently restarted during one. Try again in a few minutes.';
       }
       if (this.client.scheduler?.isChannelBusy(guildId, channel.id)) {
         await this.release(guildId, token);
@@ -247,8 +277,12 @@ export class GameNight {
       this.notifyPanel(guildId);
       return null;
     } catch {
-      if (session && this.sessions.get(guildId) === session) await this.terminate(session, 'Cancelled');
-      return 'I couldn’t start Quick Game. Check the configuration and my channel permissions.';
+      if (session && this.sessions.get(guildId) === session) {
+        if (session.announcement) await this.cancelSession(session, 'The countdown could not be started.');
+        else await this.terminate(session, 'Cancelled');
+      }
+      return practice ? 'Couldn’t start this game. Try again in a moment.' :
+        'I couldn’t start Quick Game. Check the configuration and my channel permissions.';
     } finally {
       this.launching.delete(guildId);
     }
@@ -317,14 +351,18 @@ export class GameNight {
     return true;
   }
 
-  async cancelSession(session, reason) {
+  async cancelSession(session, diagnostic) {
     const pending = session.phase === 'Announced';
     if (!await this.terminate(session, 'Cancelled')) return;
     await this.disableButtons(session.round);
-    await this.editAnnouncement(session, 'Quick Game cancelled', reason);
-    if (!pending) {
-      await session.channel.send({ embeds: [quickCard('Quick Game cancelled', reason)], allowedMentions: NO_PINGS }).catch(() => {});
+    const caption = pending || !session.openedAny
+      ? 'This Quick Game won’t start. Stay tuned for the next one.'
+      : 'This Quick Game ended early. No winner was declared.';
+    await this.editAnnouncement(session, 'Quick Game cancelled', caption);
+    if (!pending && session.openedAny) {
+      await session.channel.send({ embeds: [quickCard('Quick Game cancelled', caption)], allowedMentions: NO_PINGS }).catch(() => {});
     }
+    if (diagnostic) await this.reportIssue(session.guild, diagnostic, session.channel.id);
   }
 
   async cancel(guild) {
@@ -332,7 +370,7 @@ export class GameNight {
     const session = this.sessions.get(guild.id);
     if (!session) return 'No Quick Game is announced or active.';
     if (session.finishing) return 'This game is already finalizing the result.';
-    await this.cancelSession(session, 'An administrator cancelled this game.');
+    await this.cancelSession(session);
     return null;
   }
 
@@ -368,6 +406,7 @@ export class GameNight {
         await this.disableButtons(round);
         return;
       }
+      session.openedAny = true;
       session.round = round;
       if (game.reveal) {
         session.timer = this.setTimer(async () => {
@@ -392,7 +431,7 @@ export class GameNight {
       if (this.sessions.get(session.guildId) === session) {
         await this.cancelSession(session, 'I couldn’t post a round. Check my Send Messages and Embed Links permissions.');
       }
-      return 'I couldn’t post a round in the game channel.';
+      return session.practice ? 'Couldn’t open this round. Try again in a moment.' : 'I couldn’t post a round in the game channel.';
     }
   }
 
@@ -401,22 +440,14 @@ export class GameNight {
     const session = this.sessions.get(guildId);
     const round = session?.round;
     const ack = () => interaction.deferUpdate().catch(() => {});
-    const reject = content => {
-      const now = this.now();
-      if (!guildId || (this.rejectionAt.get(guildId) ?? -Infinity) + REJECTION_COOLDOWN_MS > now) return ack();
-      this.rejectionAt.set(guildId, now);
-      return interaction.reply({
-        embeds: [quickCard('🎮 Quick Game', content)], allowedMentions: NO_PINGS,
-      }).catch(() => {});
-    };
     const match = interaction.customId.match(/^takina_night_([0-3])$/);
     if (!match || !session || session.channel.id !== interaction.channelId ||
       !round || !round.game.choices || round.msg.id !== interaction.message?.id) {
-      return reject('That Quick Game round has ended.');
+      return ack();
     }
-    if (!round.ready) return reject('Wait until the answers open.');
+    if (!round.ready) return ack();
     const elapsed = this.now() - round.openedAt;
-    if (elapsed >= ANSWER_TIME_MS || this.now() >= session.leaseEndsAt) return reject('That Quick Game round has ended.');
+    if (elapsed >= ANSWER_TIME_MS || this.now() >= session.leaseEndsAt) return ack();
     const userId = interaction.user.id;
     if (round.guesses.has(userId)) return ack();
     // Record before awaiting Discord so overlapping clicks cannot change the first answer.
@@ -459,9 +490,13 @@ export class GameNight {
     }).slice(0, 1);
     if (last) {
       const winner = winners[0];
-      const award = winner && !session.practice ? await this.champion.award(session.guild, winners)
-        .catch(() => 'The score is final, but I could not verify the Champion award.')
+      let award = winner && !session.practice ? await this.champion.award(session.guild, winners)
+        .catch(() => 'I could not verify the Champion award.')
         : 'No role awarded this session.';
+      if (/check the role|could not verify|may not have completed/i.test(award)) {
+        void this.reportIssue(session.guild, award, session.channel.id);
+        award = 'The Champion role couldn’t be confirmed.';
+      }
       if (this.sessions.get(session.guildId) !== session) return;
       const results = quickCard('📊 Quick Game results').addFields(
         { name: 'Final scoreboard', value: this.scoreboard(session, '\n') },
@@ -481,13 +516,16 @@ export class GameNight {
         });
       } catch {
         // A channel that cannot accept the results should not receive a winner ping.
+        void this.reportIssue(session.guild, 'Takina couldn’t post the final Quick Game cards.', session.channel.id);
       }
     } else {
       await session.channel.send({
         embeds: [embed.setAuthor({ name: `Quick Game · Round ${session.index + 1} results` })
           .addFields({ name: 'Scoreboard', value: this.scoreboard(session, '\n') })
           .setFooter({ text: `Next round in ${NEXT_ROUND_MS / 1000} seconds` })], allowedMentions: NO_PINGS,
-      }).catch(() => {});
+      }).catch(() => {
+        void this.reportIssue(session.guild, 'Takina couldn’t post a round result.', session.channel.id);
+      });
     }
     if (this.sessions.get(session.guildId) !== session) return;
     if (last) {
@@ -513,7 +551,6 @@ export class GameNight {
   clear(guildId) {
     const session = this.sessions.get(guildId);
     this.watchers.delete(guildId);
-    this.rejectionAt.delete(guildId);
     this.practiceUntil.delete(guildId);
     this.last.delete(guildId);
     if (!session) return;

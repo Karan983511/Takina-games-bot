@@ -13,6 +13,7 @@ import { buildRoleListPayload } from '../booster/utils/roleListBuilder.js';
 import { isBooster, isAdmin } from '../booster/utils/validators.js';
 import { isSetupDashboardCommand, postSetupDashboard } from '../handlers/setupDashboard.js';
 import { helpPage } from '../handlers/helpMenu.js';
+import { openQuickGamePlayMenu } from '../handlers/quickGamePlayMenu.js';
 
 function getRoleEmoji(role) {
   if (role.unicodeEmoji) return role.unicodeEmoji;
@@ -36,6 +37,7 @@ export default {
     const content = message.content.trim();
     const lower   = content.toLowerCase();
 
+    if (lower === '.qg') return openQuickGamePlayMenu(message, client);
     if (isSetupDashboardCommand(lower)) return postSetupDashboard(message, client);
     if (await client.gameNight?.command(message)) return;
 

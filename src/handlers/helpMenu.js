@@ -24,7 +24,7 @@ export function helpPage(page = 'members') {
             '`/setup` — Configure regular games, channels, timing, and rewards',
             '`/bsetup` — Configure booster roles, eligibility, rotation, and logs',
             '`.quickgame` — Open Quick Game controls in the configured admin channel',
-            '`.quickgame reward` — Start a Champion event from any server channel',
+            '`.quickgame reward` — Announce a Champion event from anywhere; starts in 60 seconds',
           ].join('\n'),
         },
         {
@@ -38,7 +38,7 @@ export function helpPage(page = 'members') {
         {
           name: '🎮 Quick Game and Loot',
           value: [
-            '`.quickgame start` — Play a casual game in the configured game channel (no role reward)',
+            '`.qg` — Open the casual play menu in the game channel (no role reward)',
             '`.quickgame status` — Check game status, scores, and Champions',
             'Everyone can answer each round. Each correct answer earns a point.',
             '`.loot` — View and equip or unequip your unlocked reward roles',

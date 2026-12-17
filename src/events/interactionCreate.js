@@ -8,6 +8,7 @@ import {
 } from 'discord.js';
 import { handleSetupDashboardButton } from '../handlers/setupDashboard.js';
 import { manageGameNight, nightPanelAction } from '../handlers/gameNightPanel.js';
+import { isQuickGamePlayButton, handleQuickGamePlayButton } from '../handlers/quickGamePlayMenu.js';
 import { isGameNightButton } from '../handlers/gameNight.js';
 import { helpButtonPage, helpPage } from '../handlers/helpMenu.js';
 
@@ -45,6 +46,8 @@ export default {
 
     const nightAction = nightPanelAction(customId);
     if (nightAction) return manageGameNight(interaction, client, nightAction);
+
+    if (interaction.isButton() && isQuickGamePlayButton(customId)) return handleQuickGamePlayButton(interaction, client);
 
     if (interaction.isButton() && isGameNightButton(customId)) {
       return client.gameNight?.button(interaction);

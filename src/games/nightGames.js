@@ -152,7 +152,7 @@ export function createQuickGamePicker() {
 export function nightEmbed(game, state = 'open') {
   const textByState = {
     reveal: game.reveal,
-    open: `${game.prompt}\n\nPick one button below. Everyone has **${QUICK_GAME_ANSWER_SECONDS} seconds**.`,
+    open: `${game.prompt}\n\n⏱ **${QUICK_GAME_ANSWER_SECONDS} seconds** · Pick one answer.`,
   };
   return quickCard(game.title, textByState[state]);
 }

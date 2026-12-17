@@ -188,7 +188,7 @@ test('bootstrap, configure, preview, announce, play and award through real Disco
 test('wrong channel, non-admins and stale or spoofed controls never launch a game', async () => {
   const f = fixture({ channelId: eventId, adminChannelId: adminId });
   await f.run('.quickgame', { channel: f.event });
-  assert.match(embed(f.sent.at(-1).payload).description, /admin|<#/i);
+  assert.equal(f.sent.length, 0, 'no administrative hint in the public game channel');
   await f.run('.quickgame', { permissions: new PermissionsBitField() });
   assert.match(embed(f.sent.at(-1).payload).description, /Manage Server/);
   await f.run('.quickgame');

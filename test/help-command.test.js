@@ -40,8 +40,8 @@ test('.help opens Members with exactly one Admin help button; .type no longer op
   assert.equal(menu.components[0].toJSON().components.length, 1);
   assert.equal(buttonOf(menu).label, 'Admin help');
   const fields = embed.fields.map(({ value }) => value).join('\n');
-  for (const name of ['.quickgame start', '.quickgame status', '.role setup', '.loot']) assert.ok(fields.includes('`' + name + '`'), name);
-  for (const name of ['.quickgame reward', '/setup', '/bsetup']) assert.ok(!fields.includes('`' + name + '`'), name);
+  for (const name of ['.qg', '.quickgame status', '.role setup', '.loot']) assert.ok(fields.includes('`' + name + '`'), name);
+  for (const name of ['.quickgame start', '.quickgame reward', '/setup', '/bsetup']) assert.ok(!fields.includes('`' + name + '`'), name);
   assert.deepEqual(await runCommand('.type'), []);
 });
 

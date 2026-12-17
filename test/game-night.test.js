@@ -89,7 +89,14 @@ test('everyone can answer all three rounds and correct guesses score at timeout 
     if (i < 2) await tick();
   }
   assert.deepEqual(awards, [['111']]);
-  assert.match(sent.at(-1).content, /Congratulations, <@111>!.*Fastest correct/);
+  const finish = sent.at(-1);
+  const card = finish.embeds[0].toJSON();
+  assert.equal(finish.content, undefined);
+  assert.equal(card.title, '🏆 Quick Game finished');
+  assert.equal(card.color, 0xF5B942);
+  assert.match(card.description, /Congratulations, <@111>!.*Fastest correct/);
+  assert.match(card.fields.find(field => field.name === 'Final scoreboard').value, /<@111>/);
+  assert.equal(card.fields.find(field => field.name === 'Champion reward').value, 'Champion role awarded.');
   assert.deepEqual(sent.at(-1).allowedMentions.parse, []);
   assert.equal(client.gameNight.hasSession('guild'), false);
 });
@@ -159,7 +166,9 @@ test('no points means no champion award', async () => {
   const { client, msg, tick, awards, sent } = mockSetup();
   await messageCreate.execute(msg('.quickgame start'), client);
   for (let i = 0; i < 5; i++) await tick();
-  assert.match(sent.at(-1).content, /No winner this session/);
+  const card = sent.at(-1).embeds[0].toJSON();
+  assert.match(card.description, /No winner this session/);
+  assert.equal(card.fields.find(field => field.name === 'Champion reward').value, 'No role awarded this session.');
   assert.deepEqual(awards, []);
 });
 
@@ -266,7 +275,16 @@ for (const id of ['emoji', 'odd', 'memory', 'anagram', 'double', 'count', 'alpha
     assert.deepEqual(awards, []);
     await tick();
     assert.deepEqual(awards, [['right']]);
-    assert.ok(sent.at(-1).embeds[0].toJSON().description.includes('Answer: **' + game.solution + '**'));
+    assert.ok(sent.at(-1).embeds[0].toJSON().fields.find(field => field.name.startsWith('Final round:')).value.includes('Answer: **' + game.solution + '**'));
     assert.equal(client.gameNight.hasSession('guild'), false);
   });
 }
+
+test('.quickgame status shows Champion awards and expiry without pinging anyone', async () => {
+  const { client, msg, sent } = mockSetup();
+  client.gameNight.champion.activeAwards = async () => [{ userId: 'winner', roleId: 'gold', expiresAt: 1800000000000 }];
+  await messageCreate.execute(msg('.quickgame status'), client);
+  assert.match(sent[0].content, /Current Champions/);
+  assert.match(sent[0].content, /<@winner>.*expires <t:1800000000:R>/);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [] });
+});

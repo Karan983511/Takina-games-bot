@@ -148,6 +148,44 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     return `Quick Game reward set to <@&${id}>. The next Quick Game winner gets it automatically.`;
   }
 
+  async function activeAwards(guild) {
+    const cfg = await find(guild.id);
+    return (cfg?.timedAwards ?? []).filter(lease => {
+      if (!(+new Date(lease.expiresAt) > now()) || !guild.roles.cache.has(lease.roleId)) return false;
+      const member = guild.members.cache?.get(lease.userId);
+      return !member || member.roles.cache.has(lease.roleId);
+    }).map(lease => ({
+      roleId: lease.roleId, userId: lease.userId, expiresAt: +new Date(lease.expiresAt),
+    })).sort((a, b) => a.expiresAt - b.expiresAt || a.userId.localeCompare(b.userId));
+  }
+
+  async function removeAward(guild, actor, target) {
+    if (!actor?.permissions?.has(PermissionFlagsBits.ManageRoles)) return 'You need Manage Roles to remove a Champion award.';
+    const cfg = await find(guild.id);
+    const lease = cfg?.timedAwards?.find(entry => entry.roleId === target.roleId && entry.userId === target.userId &&
+      +new Date(entry.expiresAt) === target.expiresAt && target.expiresAt > now());
+    if (!lease) return 'That award changed or expired. Open Manage Champions and select it again.';
+    const role = guild.roles.cache.get(lease.roleId);
+    if (!usableRole(guild, role)) return 'That role can’t be removed safely. Check that it’s still cosmetic and below Takina.';
+    const member = await getMember(guild, lease.userId);
+    if (actor.id !== guild.ownerId && ((actor.roles?.highest?.comparePositionTo(role) ?? 0) <= 0 ||
+        (member && (member.id === guild.ownerId || (member.id !== actor.id &&
+          (actor.roles?.highest?.comparePositionTo(member.roles.highest) ?? 0) <= 0))))) {
+      return 'You can only remove a Champion role and member below your highest role.';
+    }
+    if (member?.roles.cache.has(role.id)) await member.roles.remove(role, 'Quick Game Champion award removed by an admin');
+    const exact = { roleId: lease.roleId, userId: lease.userId, expiresAt: lease.expiresAt };
+    try {
+      const result = await model.updateOne({ guildId: guild.id, timedAwards: { $elemMatch: exact } },
+        { $pull: { timedAwards: exact } });
+      if (result.matchedCount !== 1) return 'The Champion record changed. Refresh the list before taking another action.';
+    } catch (error) {
+      console.warn('[GameNight] Could not clear a removed Champion award record.', error.code ?? error.name);
+      return 'The role is no longer on the member, but I couldn’t clear its saved award record.';
+    }
+    return member ? 'Champion award removed.' : 'That member left the server. Their tracked award was cleared.';
+  }
+
   async function award(guild, winnerIds) {
     const current = await migrateLegacy(guild.id);
     if (!current?.roleId || !winnerIds.length) return '';
@@ -195,6 +233,8 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
   return {
     configure: (guild, actor, input) => serial(guild.id, () => configure(guild, actor, input)),
     setDuration: (guild, actor, input) => serial(guild.id, () => setDuration(guild, actor, input)),
+    activeAwards,
+    removeAward: (guild, actor, target) => serial(guild.id, () => removeAward(guild, actor, target)),
     award: (guild, ids) => serial(guild.id, () => award(guild, ids)),
     settings: async guildId => {
       const config = await find(guildId);
@@ -203,4 +243,11 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     expire: guild => serial(guild.id, () => expire(guild)),
     start,
   };
+}
+
+export function championSummary(awards, max = 5) {
+  if (!awards.length) return 'None';
+  const lines = awards.slice(0, max).map(award => `<@${award.userId}> · <@&${award.roleId}> · expires <t:${Math.floor(award.expiresAt / 1000)}:R>`);
+  if (awards.length > max) lines.push(`And ${awards.length - max} more.`);
+  return lines.join('\n');
 }

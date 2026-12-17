@@ -1,8 +1,8 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags } from 'discord.js';
 import { isAdmin } from '../booster/utils/validators.js';
 import { nightEmbed, pickNightRounds, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 import { createNightSchedule, discordTime } from '../services/gameNightSchedule.js';
-import { createChampionService } from '../services/gameNightChampion.js';
+import { createChampionService, championSummary } from '../services/gameNightChampion.js';
 
 const COMMAND = /^\.quickgame(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
 const ANSWER_TIME_MS = QUICK_GAME_ANSWER_SECONDS * 1000;
@@ -55,7 +55,9 @@ export class GameNight {
       const live = !current ? 'No Quick Game is running.' :
         current.channel.id !== message.channel.id ? 'A Quick Game session is already running in another channel.' :
         `Quick Game · Round ${current.index + 1}/${current.rounds.length}\n${this.scoreboard(current)}`;
-      await say(`${live}\n${next}`);
+      const awards = await this.champion.activeAwards?.(message.guild).catch(() => null);
+      const holders = awards === null ? 'Couldn’t load the awards right now.' : championSummary(awards ?? []);
+      await say(`${live}\n${next}\n\n**Current Champions**\n${holders}`);
     } else if (action === 'role' || action === 'duration') {
       if (current) await say('End the current Quick Game before changing its reward role.');
       else {
@@ -208,7 +210,7 @@ export class GameNight {
       return left.elapsed - right.elapsed || left.entries - right.entries || left.first - right.first;
     }).slice(0, 1);
     const result = !winners.length ? 'No winner this session.' :
-      `🏆 Congratulations, <@${winners[0]}>! You’re the Quick Game Champion.${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`;
+      `Congratulations, <@${winners[0]}>! You’re the Quick Game Champion.${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`;
     let award = '';
     if (last && winners.length) {
       session.finishing = true;
@@ -216,9 +218,19 @@ export class GameNight {
         .catch(() => 'The score is final, but I could not verify the Champion award.');
       if (this.sessions.get(session.guildId) !== session) return;
     }
-    await session.channel.send({
-      content: last ? `**Quick Game finished**\n${result}\n${this.scoreboard(session)}${award ? `\n${award}` : ''}` :
-        `Next round in ${NEXT_ROUND_MS / 1000} seconds.\n${this.scoreboard(session)}`,
+    const finishCard = last ? new EmbedBuilder()
+      .setTitle('🏆 Quick Game finished')
+      .setColor(0xF5B942)
+      .setDescription(result)
+      .addFields(
+        { name: 'Final scoreboard', value: this.scoreboard(session, '\n') },
+        { name: 'Champion reward', value: award || 'No role awarded this session.' },
+        { name: `Final round: ${round.game.title}`, value: embed.data.description },
+      ) : null;
+    await session.channel.send(last ? {
+      embeds: [finishCard], allowedMentions: NO_PINGS,
+    } : {
+      content: `Next round in ${NEXT_ROUND_MS / 1000} seconds.\n${this.scoreboard(session)}`,
       embeds: [embed], allowedMentions: NO_PINGS,
     }).catch(() => {});
     if (this.sessions.get(session.guildId) !== session) return;
@@ -229,9 +241,9 @@ export class GameNight {
     }
   }
 
-  scoreboard(session) {
+  scoreboard(session, separator = ' · ') {
     const scores = [...session.scores].sort((a, b) => b[1] - a[1]);
-    return scores.length ? scores.slice(0, 20).map(([id, points]) => `<@${id}>: ${points}`).join(' · ') + (scores.length > 20 ? ` · +${scores.length - 20} more` : '') : 'No points yet.';
+    return scores.length ? scores.slice(0, 20).map(([id, points]) => `<@${id}>: ${points}`).join(separator) + (scores.length > 20 ? `${separator}+${scores.length - 20} more` : '') : 'No points yet.';
   }
 
   async disableButtons(round) {

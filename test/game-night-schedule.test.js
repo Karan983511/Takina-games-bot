@@ -127,7 +127,7 @@ test('if Discord no longer allows the configured ping, the announcement is quiet
 
 test('.quickgame status uses a relative start time and does not ping in the reply', async () => {
   const f = fixture();
-  f.client.gameNight = new GameNight(f.client, { weekly: f.boot() });
+  f.client.gameNight = new GameNight(f.client, { weekly: f.boot(), champion: f.game.champion });
   await messageCreate.execute({ content: '.quickgame status', author: { bot: false }, guild: f.guild, channel: f.channel }, f.client);
   const reply = f.calls[0][1];
   assert.match(reply.content, new RegExp(`<t:${start / 1000}:R>`));

@@ -227,3 +227,36 @@ test('normal controls and modal confirmation edit the same private panel', async
   assert.equal(e.updated, e.message.id);
   assert.equal(e.replies.at(-1).content, 'Duration saved.');
 });
+
+test('Manage Champions lists awards, confirms exact removal, and edits the same panel', async () => {
+  const award = { userId: '111111111111111111', roleId: '222222222222222222', expiresAt: 1800000000000 };
+  let active = [award];
+  const client = { gameNight: {
+    weekly: { settings: async () => ({}) }, hasSession: () => false,
+    champion: {
+      settings: async () => ({}), activeAwards: async () => active,
+      removeAward: async (_guild, _actor, target) => {
+        assert.deepEqual(target, award);
+        active = [];
+        return 'Champion award removed.';
+      },
+    },
+  } };
+  const doAction = async (action, kind, value) => {
+    const e = configInteraction(action, kind, value);
+    e.memberPermissions = new PermissionsBitField([PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageRoles]);
+    e.guild.members = { cache: new Map(), fetch: async () => ({ id: 'manager' }) };
+    await interactionCreate.execute(e, client);
+    assert.equal(e.updated, e.message.id);
+    return e.replies.at(-1);
+  };
+  const view = await doAction('championList');
+  assert.match(view.embeds[0].toJSON().description, /expires <t:/);
+  const choice = view.components[0].toJSON().components[0].options[0].value;
+  const confirmation = await doAction('championChoose', 'select', choice);
+  assert.equal(active.length, 1);
+  const confirmId = confirmation.components[0].toJSON().components[0].custom_id;
+  const done = await doAction(confirmId.replace('takina_nightpanel_', ''));
+  assert.match(done.content, /removed/);
+  assert.equal(active.length, 0);
+});

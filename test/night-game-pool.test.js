@@ -207,3 +207,26 @@ test('the generated visual, alphabetical, and anagram rounds have just one valid
   }
   assert.equal(seen.size, 5);
 });
+
+test('removing one active Champion only clears that exact lease and requires Manage Roles', async () => {
+  const { service, guild, actor, log } = fixture();
+  await service.award(guild, ['winner', 'second']);
+  const awards = await service.activeAwards(guild);
+  assert.equal(awards.length, 3);
+  const winner = awards.find(award => award.userId === 'winner');
+  assert.match(await service.removeAward(guild, { permissions: { has: () => false } }, winner), /Manage Roles/);
+  assert.deepEqual(log, [['add', 'winner'], ['add', 'second']]);
+  assert.match(await service.removeAward(guild, actor, winner), /award removed/);
+  assert.deepEqual(log, [['add', 'winner'], ['add', 'second'], ['remove', 'winner']]);
+  assert.deepEqual((await service.activeAwards(guild)).map(a => a.userId).sort(), ['old', 'second']);
+});
+
+test('a stale confirmation cannot remove a renewed Champion award', async () => {
+  const { service, guild, actor, log, advance } = fixture();
+  await service.award(guild, ['winner']);
+  const award = (await service.activeAwards(guild)).find(a => a.userId === 'winner');
+  advance(1000);
+  await service.award(guild, ['winner']);
+  assert.match(await service.removeAward(guild, actor, award), /changed or expired/);
+  assert.deepEqual(log, [['add', 'winner']]);
+});

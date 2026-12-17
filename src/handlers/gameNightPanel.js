@@ -2,6 +2,7 @@ import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, EmbedBuilder,
   MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
+import { championSummary } from '../services/gameNightChampion.js';
 import { canHostNight, canPingNight, parseWeekly } from '../services/gameNightSchedule.js';
 
 const id = key => `takina_nightpanel_${key}`;
@@ -71,7 +72,38 @@ function pruneDrafts(now) {
   for (const [key, draft] of drafts) if (draft.expiresAt <= now) drafts.delete(key);
 }
 
-export function nightPanel(config, reward, note) {
+const PAGE_SIZE = 8;
+const awardKey = award => `${award.userId}:${award.roleId}:${award.expiresAt}`;
+const matchesAward = value => {
+  const found = /^(\d{17,20}):(\d{17,20}):(\d{10,15})$/.exec(value);
+  return found ? { userId: found[1], roleId: found[2], expiresAt: Number(found[3]) } : null;
+};
+function championsPanel(guild, awards, page, canRemove, note = null) {
+  const last = Math.max(0, Math.ceil(awards.length / PAGE_SIZE) - 1);
+  page = Math.max(0, Math.min(last, page));
+  const visible = awards.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const rows = [];
+  if (visible.length && canRemove) rows.push(row(new StringSelectMenuBuilder()
+    .setCustomId(id('championChoose')).setPlaceholder('Select one Champion to review removal')
+    .addOptions(visible.map(award => {
+      const member = guild.members.cache?.get(award.userId);
+      const role = guild.roles.cache.get(award.roleId);
+      return {
+        value: awardKey(award),
+        label: (member?.displayName ?? award.userId).slice(0, 100),
+        description: (role?.name ?? 'Champion award').slice(0, 100),
+      };
+    }))));
+  rows.push(row(button(`championPage:${page - 1}`, 'Previous').setDisabled(page === 0),
+    button(`championPage:${page + 1}`, 'Next').setDisabled(page === last),
+    button('championBack', 'Back to setup')));
+  return toPanel('Manage Champions',
+    `**Tracked active awards · ${page + 1}/${last + 1}**\n${championSummary(visible, PAGE_SIZE)}\n\n` +
+      (canRemove ? 'Select a Champion to review removal. Nothing is removed until you confirm.' : 'Manage Roles is required to remove an award.'),
+    rows, note);
+}
+
+export function nightPanel(config, reward, note, awards = []) {
   const status = config.enabled ? 'On' : 'Off';
   const schedule = config.weekday ? `${config.weekday} · ${config.time}${config.endTime ? `–${config.endTime} (random)` : ''} · ${config.timeZone}` : 'Not set';
   const embed = new EmbedBuilder().setTitle('Manage Quick Game').setColor(0xF5B942)
@@ -83,6 +115,7 @@ export function nightPanel(config, reward, note) {
       { name: 'Champion role', value: reward.roleId ? `<@&${reward.roleId}>` : 'None', inline: true },
       { name: 'Winner rule', value: 'One winner · fastest correct answers break score ties', inline: true },
       { name: 'Role duration', value: reward.durationText ?? '7d', inline: true },
+      { name: 'Current Champions', value: championSummary(awards) },
     );
   return {
     content: note ?? null, embeds: [embed],
@@ -91,7 +124,7 @@ export function nightPanel(config, reward, note) {
       row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the ping role')),
       row(new RoleSelectMenuBuilder().setCustomId(id('champion')).setPlaceholder('Choose the cosmetic Champion role')),
       row(button('schedule', 'Set day & time window'), button('toggle', config.enabled ? 'Disable weekly start' : 'Enable weekly start', config.enabled ? ButtonStyle.Danger : ButtonStyle.Success), button('clearPing', 'Clear ping')),
-      row(button('duration', 'Champion duration'), button('clearChampion', 'Turn off awards')),
+      row(button('duration', 'Champion duration'), button('championList', 'Manage Champions'), button('clearChampion', 'Turn off awards')),
     ], allowedMentions: { parse: [] },
   };
 }
@@ -103,15 +136,21 @@ export async function manageGameNight(interaction, client, action = 'open') {
   }
   const guild = interaction.guild;
   const game = client.gameNight;
+  const canRemove = interaction.memberPermissions.has(PermissionFlagsBits.ManageRoles);
+  const removal = action === 'championChoose' || action.startsWith('championRemove:');
   const championActions = ['champion', 'duration', 'saveDuration', 'clearChampion'];
-  if (championActions.includes(action) && !interaction.memberPermissions.has(PermissionFlagsBits.ManageRoles)) {
+  if ((championActions.includes(action) || removal) && !canRemove) {
     return whisper('You need Manage Roles to change Champion settings.');
   }
   const key = draftKey(interaction);
   const now = Date.now();
   pruneDrafts(now);
   let draft = key && drafts.get(key);
-  const view = async note => nightPanel(await game.weekly.settings(guild.id), await game.champion.settings(guild.id), note);
+  const list = () => game.champion.activeAwards?.(guild) ?? Promise.resolve([]);
+  const view = async note => {
+    const [config, reward, awards] = await Promise.all([game.weekly.settings(guild.id), game.champion.settings(guild.id), list()]);
+    return nightPanel(config, reward, note, awards);
+  };
   try {
     if (action === 'open') {
       // The entry button is on the public dashboard; keep the initial controls private.
@@ -135,6 +174,26 @@ export async function manageGameNight(interaction, client, action = 'open') {
     await interaction.deferUpdate();
     const done = async msg => interaction.editReply(await view(msg));
     if (championActions.includes(action) && game.hasSession(guild.id)) return done('End the current Quick Game before changing the reward.');
+    if (action === 'championBack') return done();
+    if (action === 'championList' || action.startsWith('championPage:')) {
+      const page = Number(action.split(':')[1]) || 0;
+      return interaction.editReply(championsPanel(guild, await list(), page, canRemove));
+    }
+    if (action === 'championChoose' && interaction.isStringSelectMenu?.()) {
+      const key = interaction.values[0];
+      const selected = (await list()).find(award => awardKey(award) === key);
+      if (!selected) return interaction.editReply(championsPanel(guild, await list(), 0, canRemove, 'That award changed or expired.'));
+      return interaction.editReply(toPanel('Remove this Champion award?',
+        `${championSummary([selected])}\n\nThis only removes the selected award. Other Champions keep their roles.`,
+        [row(button(`championRemove:${key}`, 'Confirm removal', ButtonStyle.Danger), button('championList', 'Cancel'))]));
+    }
+    if (action.startsWith('championRemove:') && interaction.isButton()) {
+      const target = matchesAward(action.slice('championRemove:'.length));
+      if (!target) return done('That confirmation is no longer valid.');
+      const actor = await guild.members.fetch(interaction.user.id);
+      const result = await game.champion.removeAward(guild, actor, target);
+      return interaction.editReply(championsPanel(guild, await list(), 0, canRemove, result));
+    }
     const cfg = await game.weekly.settings(guild.id);
     if (action === 'schedule' && key && interaction.isButton()) {
       draft = {

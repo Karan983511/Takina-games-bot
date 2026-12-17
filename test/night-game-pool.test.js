@@ -28,7 +28,7 @@ test('ten different exclusive games can be picked, three distinct games per even
 });
 
 const roleId = '100000000000000001';
-function fixture({ channelGrant = false, failRemove = false, durationMs } = {}) {
+function fixture({ channelGrant = false, failWrite = false, durationMs } = {}) {
   let clock = Date.UTC(2026, 11, 16);
   const log = [];
   const role = { id: roleId, managed: false, mentionable: false, editable: true, permissions: { bitfield: 0n } };
@@ -37,7 +37,6 @@ function fixture({ channelGrant = false, failRemove = false, durationMs } = {}) 
     return { id, roles: { cache,
       add: async () => { cache.set(roleId, role); log.push(['add', id]); },
       remove: async () => {
-        if (id === 'old' && failRemove) throw new Error('permission lost');
         cache.delete(roleId); log.push(['remove', id]);
       },
     } };
@@ -47,6 +46,7 @@ function fixture({ channelGrant = false, failRemove = false, durationMs } = {}) 
   const model = {
     findOne: () => ({ lean: async () => roleHolder.value }),
     updateOne: async (_filter, op) => {
+      if (failWrite && op.$set?.timedAwards?.some(x => x.userId === 'winner')) return { matchedCount: 0 };
       roleHolder.value = { ...roleHolder.value, ...op.$set };
       if (op.$pull?.timedAwards) {
         const old = op.$pull.timedAwards;
@@ -67,15 +67,21 @@ function fixture({ channelGrant = false, failRemove = false, durationMs } = {}) 
   const createService = () => createChampionService({ model, now: () => clock });
   return { service: createService(), createService, guild, actor, log, roleHolder, advance: (delta) => { clock += delta; } };
 }
-test('champion transfer adds the new winner and removes only the tracked previous holder', async () => {
-  const { service, guild, log, roleHolder } = fixture();
-  assert.match(await service.award(guild, ['winner', 'second', 'manual']), /Champion role/);
-  assert.deepEqual(log, [['add', 'winner'], ['add', 'second'], ['remove', 'old']]);
-  assert.deepEqual(roleHolder.value.championIds, ['winner', 'second']);
-  log.length = 0;
-  await service.award(guild, ['winner']);
-  assert.deepEqual(log, [['remove', 'second']]);
-  assert.deepEqual(roleHolder.value.championIds, ['winner']);
+test('default awards last one week and overlapping winners keep separate timers', async () => {
+  const day = 86_400_000;
+  const { service, guild, log, roleHolder, advance } = fixture();
+  assert.match(await service.award(guild, ['winner']), /7d/);
+  advance(day);
+  await service.award(guild, ['second', 'manual']);
+  assert.deepEqual(log, [['add', 'winner'], ['add', 'second']]);
+  const times = new Map(roleHolder.value.timedAwards.map(lease => [lease.userId, +lease.expiresAt]));
+  assert.equal(times.get('old'), times.get('winner')); // Existing tracked untimed role is preserved and now has a timer.
+  assert.equal(times.get('second') - times.get('winner'), day);
+  assert.ok(!times.has('manual'));
+  advance(6 * day);
+  await service.expire(guild);
+  assert.deepEqual(log.slice(2), [['remove', 'old'], ['remove', 'winner']]);
+  assert.deepEqual(roleHolder.value.timedAwards.map(lease => lease.userId), ['second']);
 });
 test('rejects a role that grants any channel permissions', async () => {
   const { service, guild, actor, log } = fixture({ channelGrant: true });
@@ -83,11 +89,11 @@ test('rejects a role that grants any channel permissions', async () => {
   assert.match(await service.award(guild, ['winner', 'second', 'manual']), /wasn’t awarded/);
   assert.deepEqual(log, []);
 });
-test('if transfer fails, a newly added reward is removed and prior champion remains recorded', async () => {
-  const { service, guild, log, roleHolder } = fixture({ failRemove: true });
-  assert.match(await service.award(guild, ['winner', 'second', 'manual']), /may not have completed/);
-  assert.deepEqual(log, [['add', 'winner'], ['add', 'second'], ['remove', 'second'], ['remove', 'winner']]);
-  assert.equal(roleHolder.value.championId, 'old');
+test('if saving a new award fails, undo only the newly added role', async () => {
+  const { service, guild, log, roleHolder } = fixture({ failWrite: true });
+  assert.match(await service.award(guild, ['winner']), /may not have completed/);
+  assert.deepEqual(log, [['add', 'winner'], ['remove', 'winner']]);
+  assert.deepEqual(roleHolder.value.timedAwards.map(lease => lease.userId), ['old']);
 });
 
 test('duration settings accept 24h and 7d and require Manage Roles', async () => {
@@ -97,15 +103,15 @@ test('duration settings accept 24h and 7d and require Manage Roles', async () =>
   assert.match(await service.setDuration(guild, actor, '24h'), /1d/);
   assert.equal(roleHolder.value.durationMs, 86_400_000);
   assert.match(await service.setDuration(guild, actor, '7d'), /7d/);
-  assert.match(await service.setDuration(guild, actor, 'next'), /next Quick Game/);
+  assert.match(await service.setDuration(guild, actor, 'default'), /7d/);
 });
 
 test('timed winners keep individual expiry dates across nights and restart, including with awards off', async () => {
   const hour = 3_600_000;
   const { service, createService, guild, actor, log, roleHolder, advance } = fixture({ durationMs: 24 * hour });
   await service.award(guild, ['winner', 'manual']);
-  assert.deepEqual(log, [['add', 'winner'], ['remove', 'old']]);
-  assert.deepEqual(roleHolder.value.timedAwards.map(x => x.userId), ['winner']);
+  assert.deepEqual(log, [['add', 'winner']]);
+  assert.deepEqual(roleHolder.value.timedAwards.map(x => x.userId), ['old','winner']);
   advance(hour);
   await service.setDuration(guild, actor, '7d');
   await service.award(guild, ['second']);
@@ -113,7 +119,7 @@ test('timed winners keep individual expiry dates across nights and restart, incl
   advance(23 * hour - 1);
   const restarted = createService();
   await restarted.expire(guild);
-  assert.equal(log.length, 3);
+  assert.equal(log.length, 2);
   await restarted.configure(guild, actor, 'off');
   advance(1);
   await restarted.expire(guild);
@@ -130,10 +136,10 @@ test('earning Champion again restarts that winner’s timed award', async () => 
   const hour = 3_600_000;
   const { service, guild, roleHolder, advance, log } = fixture({ durationMs: 24 * hour });
   await service.award(guild, ['winner']);
-  const firstExpiry = +roleHolder.value.timedAwards[0].expiresAt;
+  const firstExpiry = +roleHolder.value.timedAwards.find(x => x.userId === 'winner').expiresAt;
   advance(hour);
   await service.award(guild, ['winner']);
-  assert.equal(+roleHolder.value.timedAwards[0].expiresAt, firstExpiry + hour);
+  assert.equal(+roleHolder.value.timedAwards.find(x => x.userId === 'winner').expiresAt, firstExpiry + hour);
   advance(23 * hour);
   await service.expire(guild);
   assert.ok(!log.some(([action,id]) => action === 'remove' && id === 'winner'));
@@ -142,11 +148,12 @@ test('earning Champion again restarts that winner’s timed award', async () => 
   assert.deepEqual(log.at(-1), ['remove', 'winner']);
 });
 
-test('single winner replaces a timed Champion before granting the next player', async () => {
-  const { service, guild, log, roleHolder } = fixture({ durationMs: 86_400_000 });
-  await service.award(guild, ['winner'], { exclusive: true });
-  assert.deepEqual(log, [['remove', 'old'], ['add', 'winner']]);
-  await service.award(guild, ['second'], { exclusive: true });
-  assert.deepEqual(log.slice(2), [['remove', 'winner'], ['add', 'second']]);
-  assert.deepEqual(roleHolder.value.timedAwards.map(lease => lease.userId), ['second']);
+test('winning again with a shorter setting never cuts a current lease short', async () => {
+  const { service, guild, actor, roleHolder, advance } = fixture({ durationMs: 7 * 86_400_000 });
+  await service.award(guild, ['winner']);
+  const end = +roleHolder.value.timedAwards.find(x => x.userId === 'winner').expiresAt;
+  advance(86_400_000);
+  await service.setDuration(guild, actor, '1d');
+  await service.award(guild, ['winner']);
+  assert.equal(+roleHolder.value.timedAwards.find(x => x.userId === 'winner').expiresAt, end);
 });

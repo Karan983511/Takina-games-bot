@@ -1,7 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags } from 'discord.js';
 import { isAdmin } from '../booster/utils/validators.js';
 import { nightEmbed, pickNightRounds } from '../games/nightGames.js';
-import { createNightSchedule } from '../services/gameNightSchedule.js';
+import { createNightSchedule, discordTime } from '../services/gameNightSchedule.js';
 import { createChampionService } from '../services/gameNightChampion.js';
 
 const COMMAND = /^\.quickgame(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
@@ -37,7 +37,7 @@ export class GameNight {
   }
 
   isChannelActive(guildId, channelId) {
-    return this.sessions.get(guildId)?.channel.id === channelId;
+    return this.sessions.get(guildId)?.channel.id === channelId || this.weekly.isPendingInChannel?.(guildId, channelId) === true;
   }
 
   async command(message) {
@@ -49,9 +49,13 @@ export class GameNight {
     const current = this.sessions.get(guildId);
 
     if (action === 'status') {
-      await say(!current ? 'No Quick Game is running.' :
+      const scheduled = await this.weekly.nextFor?.(guildId).catch(() => null);
+      const next = scheduled ? `Next scheduled Quick Game: ${discordTime(scheduled.startsAt)} in <#${scheduled.channelId}>.` :
+        'No automatic Quick Game is scheduled.';
+      const live = !current ? 'No Quick Game is running.' :
         current.channel.id !== message.channel.id ? 'A Quick Game session is already running in another channel.' :
-        `Quick Game · Round ${current.index + 1}/${current.rounds.length}\n${this.scoreboard(current)}`);
+        `Quick Game · Round ${current.index + 1}/${current.rounds.length}\n${this.scoreboard(current)}`;
+      await say(`${live}\n${next}`);
     } else if (action === 'role' || action === 'duration') {
       if (current) await say('End the current Quick Game before changing its reward role.');
       else {
@@ -75,6 +79,11 @@ export class GameNight {
         await say(`Quick Game stopped.\n${this.scoreboard(current)}`);
       }
     } else {
+      const scheduled = await this.weekly.nextFor?.(guildId).catch(() => null);
+      if (scheduled?.announced) {
+        await say(`A Quick Game has already been announced and starts ${discordTime(scheduled.startsAt)}.`);
+        return true;
+      }
       const config = await this.weekly.settings(guildId).catch(() => ({}));
       const error = await this.startNight(message.guild, message.channel, { ...config, pingRoleId: null });
       if (error) await say(error);
@@ -106,12 +115,11 @@ export class GameNight {
       const components = game.choices ? [new ActionRowBuilder().addComponents(game.choices.map((choice, index) =>
         new ButtonBuilder().setCustomId(BUTTON_PREFIX + index).setLabel(choice).setStyle(ButtonStyle.Secondary)
       ))] : [];
-      const announce = session.index === 0 ? session.config.pingRoleId : null;
       const copy = session.index === 0 ? '**Quick Game is on!** Everyone can answer every round. Each correct answer earns a point.\n' +
         'Fastest correct answers break score ties.\n' : '';
       const msg = await session.channel.send({
-        content: (announce ? `<@&${announce}> ` : '') + copy + `**Round ${session.index + 1}/${session.rounds.length}**`,
-        embeds: [nightEmbed(game, state)], components: game.reveal ? [] : components, allowedMentions: announce ? { parse: [], roles: [announce] } : NO_PINGS,
+        content: copy + `**Round ${session.index + 1}/${session.rounds.length}**`,
+        embeds: [nightEmbed(game, state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
       });
       const round = { game, msg, ready: !game.reveal, openedAt: this.now(), guesses: new Map() };
       if (this.sessions.get(session.guildId) !== session) {
@@ -198,8 +206,8 @@ export class GameNight {
     let award = '';
     if (last && winners.length) {
       session.finishing = true;
-      award = await this.champion.award(session.guild, winners, { exclusive: true })
-        .catch(() => 'The score is final, but I could not verify the Champion role transfer.');
+      award = await this.champion.award(session.guild, winners)
+        .catch(() => 'The score is final, but I could not verify the Champion award.');
       if (this.sessions.get(session.guildId) !== session) return;
     }
     await session.channel.send({

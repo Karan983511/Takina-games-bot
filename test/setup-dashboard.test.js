@@ -126,3 +126,33 @@ test('Manage Quick Game opens private controls without enabling or pinging anyth
   await interactionCreate.execute(role, { gameNight });
   assert.match(role.replies[0].content, /Manage Roles/);
 });
+
+test('Quick Game setup exposes and saves a weekly window without enabling a ping', async () => {
+  let data = {};
+  const saved = [];
+  const gameNight = {
+    weekly: {
+      settings: async () => data,
+      save: async (_guild, patch) => { saved.push(patch); data = { ...data, ...patch }; },
+    },
+    champion: { settings: async () => ({ durationText: '7d' }) },
+  };
+  const open = button('takina_nightpanel_schedule', manageServer);
+  open.showModal = async modal => { open.modal = modal.toJSON(); };
+  await interactionCreate.execute(open, { gameNight });
+  const end = open.modal.components.map(row => row.components[0]).find(field => field.custom_id === 'endTime');
+  assert.equal(end.required, false);
+  assert.deepEqual(saved, []);
+
+  const submit = button(open.modal.custom_id, manageServer);
+  submit.isButton = () => false;
+  submit.isModalSubmit = () => true;
+  const input = { day: 'Saturday', time: '20:00', endTime: '22:00', tz: 'Asia/Kolkata' };
+  submit.fields = { getTextInputValue: name => input[name] };
+  await interactionCreate.execute(submit, { gameNight });
+  assert.equal(saved[0].enabled, false);
+  assert.equal(saved[0].weekday, 'Sat');
+  assert.equal(saved[0].time, '20:00');
+  assert.equal(saved[0].endTime, '22:00');
+  assert.match(submit.replies.at(-1).embeds[0].toJSON().fields[0].value, /20:00–22:00 \(random\)/);
+});

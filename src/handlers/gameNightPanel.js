@@ -7,16 +7,16 @@ import { canHostNight, canPingNight, parseWeekly } from '../services/gameNightSc
 const id = key => `takina_nightpanel_${key}`;
 const row = (...components) => new ActionRowBuilder().addComponents(...components);
 const button = (key, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id(key)).setLabel(label).setStyle(style);
-const field = (key, label, preset, limit) => {
+const field = (key, label, preset, limit, required = true) => {
   const value = new TextInputBuilder().setCustomId(key).setLabel(label).setStyle(TextInputStyle.Short)
-    .setMaxLength(limit).setRequired(true);
+    .setMaxLength(limit).setRequired(required);
   if (preset) value.setValue(preset);
   return row(value);
 };
 
 export function nightPanel(config, reward, note) {
   const status = config.enabled ? 'On' : 'Off';
-  const schedule = config.weekday ? `${config.weekday} at ${config.time} (${config.timeZone})` : 'Not set';
+  const schedule = config.weekday ? `${config.weekday} · ${config.time}${config.endTime ? `–${config.endTime} (random)` : ''} · ${config.timeZone}` : 'Not set';
   const embed = new EmbedBuilder().setTitle('Manage Quick Game').setColor(0xF5B942)
     .setDescription('Weekly Quick Game is separate from the regular games and Booster Manager.')
     .addFields(
@@ -25,7 +25,7 @@ export function nightPanel(config, reward, note) {
       { name: 'Ping role', value: config.pingRoleId ? `<@&${config.pingRoleId}>` : 'None', inline: true },
       { name: 'Champion role', value: reward.roleId ? `<@&${reward.roleId}>` : 'None', inline: true },
       { name: 'Winner rule', value: 'One winner · fastest correct answers break score ties', inline: true },
-      { name: 'Role duration', value: reward.durationText ?? 'Until the next winner', inline: true },
+      { name: 'Role duration', value: reward.durationText ?? '7d', inline: true },
     );
   return {
     content: note ?? null, embeds: [embed],
@@ -33,7 +33,7 @@ export function nightPanel(config, reward, note) {
       row(new ChannelSelectMenuBuilder().setCustomId(id('channel')).setPlaceholder('Choose the event channel').addChannelTypes(ChannelType.GuildText)),
       row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the ping role')),
       row(new RoleSelectMenuBuilder().setCustomId(id('champion')).setPlaceholder('Choose the cosmetic Champion role')),
-      row(button('schedule', 'Set day & time'), button('toggle', config.enabled ? 'Disable weekly start' : 'Enable weekly start', config.enabled ? ButtonStyle.Danger : ButtonStyle.Success), button('clearPing', 'Clear ping')),
+      row(button('schedule', 'Set day & time window'), button('toggle', config.enabled ? 'Disable weekly start' : 'Enable weekly start', config.enabled ? ButtonStyle.Danger : ButtonStyle.Success), button('clearPing', 'Clear ping')),
       row(button('duration', 'Champion duration'), button('clearChampion', 'Turn off awards')),
     ], allowedMentions: { parse: [] },
   };
@@ -61,17 +61,18 @@ export async function manageGameNight(interaction, client, action = 'open') {
         .setTitle(action === 'schedule' ? 'Weekly Quick Game' : 'Champion role duration');
       if (action === 'schedule') {
         modal.addComponents(field('day', 'Day (e.g. Saturday)', cfg.weekday, 12),
-          field('time', 'Local time (24-hour HH:MM)', cfg.time, 5),
+          field('time', 'Earliest start (24-hour HH:MM)', cfg.time, 5),
+          field('endTime', 'Latest start (optional for a fixed time)', cfg.endTime, 5, false),
           field('tz', 'Time zone (e.g. Asia/Kolkata)', cfg.timeZone ?? 'Asia/Kolkata', 64));
-      } else modal.addComponents(field('duration', '24h, 7d, or next', null, 8));
+      } else modal.addComponents(field('duration', '24h, 7d, or default', null, 8));
       return interaction.showModal(modal);
     }
     const done = async msg => interaction.editReply(await view(msg));
     if (championActions.includes(action) && game.hasSession(guild.id)) return done('End the current Quick Game before changing the reward.');
     if (action === 'saveSchedule' && interaction.isModalSubmit()) {
       const read = key => interaction.fields.getTextInputValue(key);
-      const weekly = parseWeekly(read('day'), read('time'), read('tz'));
-      if (!weekly) return done('Use a weekday, a 24-hour time like 20:00, and a time zone like Asia/Kolkata.');
+      const weekly = parseWeekly(read('day'), read('time'), read('tz'), read('endTime'));
+      if (!weekly) return done('Use a weekday, a 24-hour start time, and a zone like Asia/Kolkata. If you set a latest time, it must be later on the same day.');
       await game.weekly.save(guild.id, { ...weekly, enabled: false });
       return done('Schedule saved. Enable weekly start when you’re ready.');
     }

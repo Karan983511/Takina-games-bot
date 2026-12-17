@@ -25,12 +25,13 @@ function usableRole(guild, role) {
 }
 
 const units = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+const DEFAULT_DURATION = 7 * units.d;
 const formatDuration = (ms) => {
-  if (!ms) return 'until the next Quick Game has a winner';
+  ms = ms || DEFAULT_DURATION;
   const unit = ['d', 'h', 'm'].find(key => ms % units[key] === 0) ?? 'm';
   return `${ms / units[unit]}${unit}`;
 };
-const usage = 'Use `.quickgame duration 24h`, `.quickgame duration 7d`, or `.quickgame duration next`. Allowed range: 1m to 30d.';
+const usage = 'Use `.quickgame duration 24h`, `.quickgame duration 7d`, or `.quickgame duration default`. Allowed range: 1m to 30d.';
 
 export function createChampionService({ model = ChampionConfig, now = Date.now, setIntervalFn = setInterval } = {}) {
   const running = new Map();
@@ -47,19 +48,44 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     throw err;
   });
 
+  const priorChampions = cfg => cfg.championIds ?? (cfg.championId ? [cfg.championId] : []);
+  const matches = (guildId, cfg) => ({
+    guildId, roleId: cfg.roleId, championId: cfg.championId ?? null,
+    championIds: cfg.championIds ?? { $exists: false },
+    ...(cfg.updatedAt ? { updatedAt: cfg.updatedAt } : {}),
+  });
+
+  // Convert only previously bot-tracked, untimed holders. Older records have no start time.
+  async function migrateLegacy(guildId, cfg = null) {
+    cfg ??= await find(guildId);
+    if (!cfg?.roleId || !priorChampions(cfg).length) return cfg;
+    const leases = new Map((cfg.timedAwards ?? []).map(entry => [`${entry.roleId}:${entry.userId}`, entry]));
+    for (const userId of priorChampions(cfg)) {
+      const key = `${cfg.roleId}:${userId}`;
+      if (!leases.has(key)) leases.set(key, {
+        roleId: cfg.roleId, userId, expiresAt: new Date(now() + (cfg.durationMs || DEFAULT_DURATION)),
+      });
+    }
+    await model.updateOne(matches(guildId, cfg), {
+      $set: { championId: null, championIds: [], timedAwards: [...leases.values()] },
+    });
+    return find(guildId);
+  }
+
   async function setDuration(guild, actor, input) {
     if (!actor?.permissions?.has(PermissionFlagsBits.ManageRoles)) return 'You need Manage Roles to set the Champion duration.';
     if (!input) return `Champion role lasts ${formatDuration((await find(guild.id))?.durationMs)}. ${usage}`;
     const value = input.toLowerCase();
     const match = /^(\d{1,5})([mhd])$/.exec(value);
-    const durationMs = value === 'next' ? null : match ? Number(match[1]) * units[match[2]] : 0;
-    if (durationMs !== null && (durationMs < units.m || durationMs > 30 * units.d)) return usage;
+    const durationMs = value === 'default' ? DEFAULT_DURATION : match ? Number(match[1]) * units[match[2]] : 0;
+    if (durationMs < units.m || durationMs > 30 * units.d) return usage;
+    await migrateLegacy(guild.id);
     await model.updateOne({ guildId: guild.id }, { $set: { durationMs } }, { upsert: true });
     return `Future Champion awards last ${formatDuration(durationMs)}. Existing timed awards keep their end times.`;
   }
 
   async function expire(guild) {
-    const current = await find(guild.id);
+    const current = await migrateLegacy(guild.id);
     const times = current?.timedAwards ?? [];
     for (const lease of times) {
       if (+new Date(lease.expiresAt) > now()) continue;
@@ -102,6 +128,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
       return 'You need Manage Roles to choose the Quick Game reward.';
     }
     if (input.toLowerCase() === 'off') {
+      await migrateLegacy(guild.id);
       await model.updateOne({ guildId: guild.id }, { $set: { roleId: null, championIds: [], championId: null } });
       return 'New Champion awards are off. Existing timed awards still expire as scheduled.';
     }
@@ -114,103 +141,61 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     if (actor.id !== guild.ownerId && (actor.roles?.highest?.comparePositionTo(role) ?? 0) <= 0) {
       return 'Choose a role below your highest role.';
     }
-    const current = await find(guild.id);
+    const current = await migrateLegacy(guild.id);
     if (current?.roleId !== id) {
       await model.updateOne({ guildId: guild.id }, { $set: { roleId: id, championId: null, championIds: [] } }, { upsert: true });
     }
     return `Quick Game reward set to <@&${id}>. The next Quick Game winner gets it automatically.`;
   }
 
-  async function award(guild, winnerIds, { exclusive = false } = {}) {
-    const current = await find(guild.id);
+  async function award(guild, winnerIds) {
+    const current = await migrateLegacy(guild.id);
     if (!current?.roleId || !winnerIds.length) return '';
     const role = guild.roles.cache.get(current.roleId);
     if (!usableRole(guild, role)) return 'Champion role wasn’t awarded: check the role, Takina’s permissions, and its position.';
 
-    const previousIds = new Set(current.championIds ?? (current.championId ? [current.championId] : []));
-    const eligible = new Map();
     const added = [];
-    const removed = [];
     const leases = new Map((current.timedAwards ?? []).map(entry => [`${entry.roleId}:${entry.userId}`, entry]));
-    const duration = current.durationMs;
-    const fetchMember = id => getMember(guild, id);
-
+    const duration = current.durationMs || DEFAULT_DURATION;
+    let awarded = 0;
+    let manual = 0;
     try {
       for (const id of new Set(winnerIds)) {
-        const member = await fetchMember(id);
-        if (member) eligible.set(id, member);
-      }
-      if (!eligible.size) return 'Champion role wasn’t awarded: no winners are still in the server.';
-      if (exclusive) {
-        // A dedicated reward role is required. Don't revoke roles an admin assigned manually.
-        const members = await guild.members.fetch();
-        for (const member of members.values()) {
-          if (member.roles.cache.has(role.id) && !eligible.has(member.id) && !previousIds.has(member.id) && !leases.has(`${role.id}:${member.id}`)) {
-            return 'Champion role wasn’t transferred: a member holds it outside Quick Game. Remove the manual assignment or choose a dedicated role.';
-          }
-        }
-      }
-
-      const removeDisplaced = async () => {
-        const displaced = new Set(previousIds);
-      if (exclusive) {
-        for (const lease of leases.values()) if (lease.roleId === role.id) displaced.add(lease.userId);
-      }
-      for (const id of displaced) {
-        if (eligible.has(id)) continue;
-        const previous = await fetchMember(id);
-        if (previous?.roles.cache.has(role.id)) {
-          await previous.roles.remove(role, 'Quick Game champions changed');
-          removed.push(previous);
-        }
-        if (exclusive) leases.delete(`${role.id}:${id}`);
-      }
-      };
-      if (exclusive) await removeDisplaced();
-      // Track only roles the bot awarded or already tracked, not manual assignments.
-      const tracked = [];
-      for (const [id, member] of eligible) {
+        const member = await getMember(guild, id);
+        if (!member) continue;
         const key = `${role.id}:${id}`;
         const hasRole = member.roles.cache.has(role.id);
-        // Never start a timer for a member whose role was manually assigned.
-        if (hasRole && !previousIds.has(id) && !leases.has(key)) continue;
+        // Existing manual assignments remain manual, and other winners keep their own timers.
+        if (hasRole && !leases.has(key)) {
+          manual++;
+          continue;
+        }
+        const awardedAt = now();
         if (!hasRole) {
           await member.roles.add(role, 'Quick Game champion');
           added.push(member);
         }
-        if (duration) {
-          leases.set(key, { roleId: role.id, userId: id, expiresAt: new Date(now() + duration) });
-        } else if (!leases.has(key)) {
-          tracked.push(id);
-        }
-
+        const previousEnd = +(leases.get(key)?.expiresAt ?? 0);
+        leases.set(key, { roleId: role.id, userId: id, expiresAt: new Date(Math.max(previousEnd, awardedAt + duration)) });
+        awarded++;
       }
-      if (!exclusive) await removeDisplaced();
-
-      const update = await model.updateOne(
-        {
-          guildId: guild.id, roleId: role.id, championId: current.championId ?? null,
-          championIds: current.championIds ?? { $exists: false },
-        },
-        { $set: { championIds: tracked, championId: tracked[0] ?? null, timedAwards: [...leases.values()] } },
-      );
+      if (!awarded) return manual ? 'The winner already has the Champion role from a manual assignment; its settings were not changed.' :
+        'Champion role wasn’t awarded: no winners are still in the server.';
+      const update = await model.updateOne(matches(guild.id, current), { $set: { timedAwards: [...leases.values()] } });
       if (update.matchedCount !== 1) throw new Error('Champion configuration changed');
-      return `Champion role: <@&${role.id}>.${eligible.size < new Set(winnerIds).size ? ' Winners who left the server could not receive it.' : ''}`;
+      return `Champion role: <@&${role.id}> for ${formatDuration(duration)}.`;
     } catch {
-      for (const member of removed.reverse()) {
-        await member.roles.add(role, 'Restore previous Quick Game Champion').catch(() => {});
-      }
       for (const member of added.reverse()) {
         await member.roles.remove(role, 'Undo incomplete Quick Game award').catch(() => {});
       }
-      return 'The score is final, but the Champion role transfer may not have completed. Check the role before assigning it manually.';
+      return 'The score is final, but the Champion award may not have completed. Check the role before assigning it manually.';
     }
   }
 
   return {
     configure: (guild, actor, input) => serial(guild.id, () => configure(guild, actor, input)),
     setDuration: (guild, actor, input) => serial(guild.id, () => setDuration(guild, actor, input)),
-    award: (guild, ids, options) => serial(guild.id, () => award(guild, ids, options)),
+    award: (guild, ids) => serial(guild.id, () => award(guild, ids)),
     settings: async guildId => {
       const config = await find(guildId);
       return { roleId: config?.roleId, durationText: formatDuration(config?.durationMs) };

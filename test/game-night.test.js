@@ -170,11 +170,11 @@ test('the duration command routes through messageCreate to the Champion service'
   assert.match(sent.at(-1).content, /End the current Quick Game/);
 });
 
-test('only the configured notification role is pinged by a scheduled start', async () => {
+test('rounds never ping again after the scheduled countdown', async () => {
   const { client, guild, channel, tick, sent } = mockSetup();
   await client.gameNight.startNight(guild, channel, { pingRoleId: 'pink' });
-  assert.match(sent[0].content, /^<@&pink>/);
-  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ['pink'] });
+  assert.doesNotMatch(sent[0].content, /<@&pink>/);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [] });
   await tick();
   await tick();
   assert.deepEqual(sent.at(-1).allowedMentions, { parse: [] });

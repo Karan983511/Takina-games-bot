@@ -33,7 +33,7 @@ export function helpPage(page = 'members') {
             '`.quickgame role ROLE_ID` — Choose the Champion role',
             '`.quickgame role off` — Turn off future Champion awards',
             '`.quickgame duration 24h` or `.quickgame duration 7d` — Set how long awards last',
-            '`.quickgame duration next` — Keep the award until the next winner',
+            '`.quickgame duration default` — Set future awards back to 7 days',
           ].join('\n'),
         },
       );
@@ -43,7 +43,7 @@ export function helpPage(page = 'members') {
         {
           name: '🎮 Quick Game and Loot',
           value: [
-            '`.quickgame status` — Check the current Quick Game score',
+            '`.quickgame status` — Check the score and next automatic start',
             'Everyone can answer each round. Each correct answer earns a point.',
             '`.loot` — View and equip or unequip your unlocked reward roles',
           ].join('\n'),

@@ -63,7 +63,7 @@ function mockSetup({ rounds = testRounds } = {}) {
 
 test('everyone can answer all three rounds and correct guesses score at timeout only', async () => {
   const { sent, awards, client, msg, tick } = mockSetup();
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   const s = client.gameNight.sessions.get('guild');
   for (let i = 0; i < 3; i++) {
     const round = s.round;
@@ -93,20 +93,20 @@ test('everyone can answer all three rounds and correct guesses score at timeout 
 });
 test('only admins start and stop; an active event is isolated to one channel', async () => {
   const { client, msg, sent, timers, other, guild } = mockSetup();
-  await messageCreate.execute(msg('.gamenight start', { permissions: new PermissionsBitField() }), client);
+  await messageCreate.execute(msg('.quickgame start', { permissions: new PermissionsBitField() }), client);
   assert.match(sent.at(-1).content, /Manage Server/);
   assert.equal(client.gameNight.hasSession('guild'), false);
 
   client.scheduler.pendingChannels.set('guild', 'event');
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   assert.match(sent.at(-1).content, /regular Takina game/);
   client.scheduler.pendingChannels.clear();
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   assert.equal((await client.scheduler._pickChannel(guild, { allowedChannels: [] })).id, other.id);
   assert.equal(await client.scheduler._pickChannel(guild, { allowedChannels: ['event'] }), null);
-  await messageCreate.execute(msg('.gamenight stop', { channel: other }), client);
+  await messageCreate.execute(msg('.quickgame stop', { channel: other }), client);
   assert.match(sent.at(-1).content, /where it started/);
-  await messageCreate.execute(msg('.gamenight stop'), client);
+  await messageCreate.execute(msg('.quickgame stop'), client);
   assert.match(sent.at(-1).content, /stopped/);
   assert.equal(timers.size, 0);
   assert.equal(client.gameNight.hasSession('guild'), false);
@@ -114,7 +114,7 @@ test('only admins start and stop; an active event is isolated to one channel', a
 
 test('a timed-out round scores nothing and advances separately from auto-games', async () => {
   const { client, msg, sent, tick, timers } = mockSetup();
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   await tick();
   assert.match(sent.at(-1).content, /No points yet/);
   await tick();
@@ -125,7 +125,7 @@ test('a timed-out round scores nothing and advances separately from auto-games',
 
 test('regular scheduling retries when the only eligible channel is hosting Game Night', async () => {
   const { client, msg, guild } = mockSetup();
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   client.guilds = { cache: new Map([[guild.id, guild]]) };
   client.config = { get: () => ({ allowedChannels: ['event'] }), enabledGames: () => ['math'] };
   const retried = [];
@@ -138,7 +138,7 @@ test('regular scheduling retries when the only eligible channel is hosting Game 
 test('Memory Flash hides options during the reveal, then opens four buttons', async () => {
   const memory = { ...testRounds[0], reveal: 'Memorize: 21354', solution: '21354' };
   const { client, msg, tick, sent } = mockSetup({ rounds: [memory, ...testRounds.slice(1)] });
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   const session = client.gameNight.sessions.get('guild');
   assert.match(sent.at(-1).embeds[0].toJSON().description, /21354/);
   assert.deepEqual(sent.at(-1).components, []);
@@ -155,7 +155,7 @@ test('Memory Flash hides options during the reveal, then opens four buttons', as
 
 test('no points means no champion award', async () => {
   const { client, msg, tick, awards, sent } = mockSetup();
-  await messageCreate.execute(msg('.gamenight start'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
   for (let i = 0; i < 5; i++) await tick();
   assert.match(sent.at(-1).content, /No winner tonight/);
   assert.deepEqual(awards, []);
@@ -163,10 +163,10 @@ test('no points means no champion award', async () => {
 
 test('the duration command routes through messageCreate to the Champion service', async () => {
   const { client, msg, sent } = mockSetup();
-  await messageCreate.execute(msg('.gamenight duration 7d'), client);
+  await messageCreate.execute(msg('.quickgame duration 7d'), client);
   assert.equal(sent.at(-1).content, 'Duration: 7d');
-  await messageCreate.execute(msg('.gamenight start'), client);
-  await messageCreate.execute(msg('.gamenight duration 24h'), client);
+  await messageCreate.execute(msg('.quickgame start'), client);
+  await messageCreate.execute(msg('.quickgame duration 24h'), client);
   assert.match(sent.at(-1).content, /End the current Game Night/);
 });
 
@@ -178,4 +178,12 @@ test('only the configured notification role is pinged by a scheduled start', asy
   await tick();
   await tick();
   assert.deepEqual(sent.at(-1).allowedMentions, { parse: [] });
+});
+
+test('the renamed command does not accept the old .gamenight prefix', async () => {
+  const { client, msg } = mockSetup();
+  assert.equal(await client.gameNight.command(msg('.gamenight start')), false);
+  assert.equal(client.gameNight.hasSession('guild'), false);
+  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(client.gameNight.hasSession('guild'), true);
 });

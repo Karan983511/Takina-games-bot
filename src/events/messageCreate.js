@@ -50,12 +50,12 @@ export default {
               {
                 name: '🎮 Game Night',
                 value: [
-                  '`.gamenight status` — Check the current score',
-                  '`.gamenight start` — Play 3 different games picked from 10 (Manage Server)',
-                  '`.gamenight stop` — End the event early (Manage Server)',
-                  '`.gamenight role ROLE_ID` — Choose the role awarded to the single winner (Manage Roles)',
-                  '`.gamenight role off` — Turn off future Champion awards (Manage Roles)',
-                  '`.gamenight duration 24h` or `.gamenight duration 7d` — Set how long future awards last (Manage Roles)',
+                  '`.quickgame status` — Check the current score',
+                  '`.quickgame start` — Play 3 different games picked from 10 (Manage Server)',
+                  '`.quickgame stop` — End the event early (Manage Server)',
+                  '`.quickgame role ROLE_ID` — Choose the role awarded to the single winner (Manage Roles)',
+                  '`.quickgame role off` — Turn off future Champion awards (Manage Roles)',
+                  '`.quickgame duration 24h` or `.quickgame duration 7d` — Set how long future awards last (Manage Roles)',
                   'Everyone can answer every round. Each correct answer earns a point; rounds advance automatically.',
                 ].join('\n'),
               },

@@ -30,7 +30,7 @@ const formatDuration = (ms) => {
   const unit = ['d', 'h', 'm'].find(key => ms % units[key] === 0) ?? 'm';
   return `${ms / units[unit]}${unit}`;
 };
-const usage = 'Use `.gamenight duration 24h`, `.gamenight duration 7d`, or `.gamenight duration next`. Allowed range: 1m to 30d.';
+const usage = 'Use `.quickgame duration 24h`, `.quickgame duration 7d`, or `.quickgame duration next`. Allowed range: 1m to 30d.';
 
 export function createChampionService({ model = ChampionConfig, now = Date.now, setIntervalFn = setInterval } = {}) {
   const running = new Map();
@@ -106,7 +106,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
       return 'New Champion awards are off. Existing timed awards still expire as scheduled.';
     }
     const id = input.match(/^(?:<@&(\d{17,20})>|(\d{17,20}))$/)?.slice(1).find(Boolean);
-    if (!id) return 'Use `.gamenight role ROLE_ID` with the ID of a cosmetic role, or `.gamenight role off`.';
+    if (!id) return 'Use `.quickgame role ROLE_ID` with the ID of a cosmetic role, or `.quickgame role off`.';
     const role = guild.roles.cache.get(id);
     if (!usableRole(guild, role)) {
       return 'Choose a non-mentionable cosmetic role with no server or channel permissions, below Takina’s role. Takina needs Manage Roles.';

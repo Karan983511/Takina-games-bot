@@ -2,13 +2,15 @@ import { ChannelType, EmbedBuilder, MessageFlags } from 'discord.js';
 import { ALL_GAMES, TEXT_GAMES, BUTTON_GAMES, pickRandomGame, shouldGiveRole, grantRewardRole } from '../games/index.js';
 
 import { createQuestionFeeds } from '../services/questionFeeds.js';
+import { createRegularGamePostMemory } from '../services/regularGamePostMemory.js';
 
 const GAME_END_COOLDOWN  = 5 * 60 * 1000;  // 5 minutes between games
 const ACTIVITY_WINDOW_MS = 30 * 60 * 1000; // channel "active" window
 
 export class GameScheduler {
-  constructor(client) {
+  constructor(client, { postMemory = createRegularGamePostMemory() } = {}) {
     this.client      = client;
+    this.postMemory  = postMemory;
     this.questionFeeds = createQuestionFeeds({
       onState: (key, available) => {
         const message = available ? 'online entries available' : 'online source unavailable; using backup when needed';
@@ -155,6 +157,8 @@ export class GameScheduler {
     this.pendingChannels.set(guildId, channel.id);
     try {
       const isButtonGame = gameKey in BUTTON_GAMES;
+      const recovery = this.postMemory.beforePost(guild, this.client.user?.id);
+      if (recovery) await recovery;
       msg = await channel.send(
         isButtonGame
           ? { embeds: [embed], components: def.rows(game) }
@@ -203,6 +207,7 @@ export class GameScheduler {
         } catch { /* ignore */ }
       }, 5000);
     }
+    await this.postMemory.remember(guildId, channel.id, msg);
   }
 
   async _endGame(guildId, winner) {

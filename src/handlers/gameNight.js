@@ -4,7 +4,7 @@ import { nightEmbed, pickNightRounds } from '../games/nightGames.js';
 import { createNightSchedule } from '../services/gameNightSchedule.js';
 import { createChampionService } from '../services/gameNightChampion.js';
 
-const COMMAND = /^\.gamenight(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
+const COMMAND = /^\.quickgame(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
 const ANSWER_TIME = 45;
 const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
@@ -62,12 +62,12 @@ export class GameNight {
         catch { await say('Could not save the Game Night reward settings.'); }
       }
     } else if (!action) {
-      await say('Game Night: `.gamenight start` starts three scored rounds here. Use `.gamenight status` for the score or `.gamenight stop` to end early. Start and stop require Manage Server.');
+      await say('Game Night: `.quickgame start` starts three scored rounds here. Use `.quickgame status` for the score or `.quickgame stop` to end early. Start and stop require Manage Server.');
     } else if (!isAdmin(message.member)) {
       await say('You need Manage Server to start or stop Game Night.');
     } else if (action === 'stop') {
       if (!current) await say('No Game Night is running.');
-      else if (current.channel.id !== message.channel.id) await say('Run `.gamenight stop` in the channel where it started.');
+      else if (current.channel.id !== message.channel.id) await say('Run `.quickgame stop` in the channel where it started.');
       else if (current.finishing) await say('This event is already posting its final result.');
       else {
         this.clear(guildId);
@@ -84,7 +84,7 @@ export class GameNight {
 
   async startNight(guild, channel, config = {}) {
     const guildId = guild.id;
-    if (this.hasSession(guildId)) return 'A Game Night is already running. Use `.gamenight status` there.';
+    if (this.hasSession(guildId)) return 'A Game Night is already running. Use `.quickgame status` there.';
     if (channel.type !== ChannelType.GuildText) return 'Start Game Night in a server text channel.';
     if (this.client.scheduler.isChannelBusy(guildId, channel.id)) {
       return 'A regular Takina game is still running here. Wait for it to finish, or use a different channel.';

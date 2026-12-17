@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, EmbedBuilder,
-  MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+  MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { canHostNight, canPingNight, parseWeekly } from '../services/gameNightSchedule.js';
 
@@ -13,6 +13,63 @@ const field = (key, label, preset, limit, required = true) => {
   if (preset) value.setValue(preset);
   return row(value);
 };
+
+const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const drafts = new Map();
+const DRAFT_MS = 20 * 60_000;
+const pad = value => String(value).padStart(2, '0');
+const displayTime = value => {
+  const [hour, minute] = value.split(':');
+  return `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+};
+const options = (key, placeholder, choices, current) => row(new StringSelectMenuBuilder()
+  .setCustomId(id(key)).setPlaceholder(placeholder)
+  .addOptions(choices.map(([value, label]) => ({ value, label, default: value === current }))));
+const dayOptions = weekdays.map(day => [day.slice(0, 3), day]);
+const hours = Array.from({ length: 24 }, (_, h) => [pad(h), displayTime(`${pad(h)}:00`)]);
+const minutes = group => Array.from({ length: 20 }, (_, i) => {
+  const value = pad(group * 20 + i);
+  return [value, value];
+});
+const toPanel = (title, description, components, note) => ({
+  content: note ?? null,
+  embeds: [new EmbedBuilder().setTitle(title).setDescription(description).setColor(0xF5B942)],
+  components,
+  allowedMentions: { parse: [] },
+});
+
+function schedulePicker(draft, note) {
+  if (draft.editor) {
+    const [hour, minute] = draft.editTime.split(':');
+    const group = draft.minuteGroup;
+    return toPanel(draft.editor === 'time' ? 'Choose earliest start' : 'Choose latest start',
+      `Selected: **${displayTime(draft.editTime)}** (${draft.timeZone}).`, [
+        options('pickHour', 'Choose the hour', hours, hour),
+        options('pickMinuteGroup', 'Choose a minute range', [['0', '00 to 19'], ['1', '20 to 39'], ['2', '40 to 59']], String(group)),
+        options('pickMinute', 'Choose the minute', minutes(group), minute),
+        row(button('pickTimeDone', 'Use this time', ButtonStyle.Primary), button('pickTimeBack', 'Back')),
+      ], note);
+  }
+  return toPanel('Set Quick Game schedule', [
+    `Day: **${dayOptions.find(([id]) => id === draft.weekday)?.[1] ?? draft.weekday}**`,
+    `Earliest: **${displayTime(draft.time)}**`,
+    `Latest: **${draft.endTime ? displayTime(draft.endTime) : 'None (fixed time)'}**`,
+    `Time zone: **${draft.timeZone}**`,
+    'A latest time gives Takina a window to pick from. Nothing changes until you save.',
+  ].join('\n'), [
+    options('pickDay', 'Choose the weekday', dayOptions, draft.weekday),
+    row(button('pickEarliest', 'Earliest start'), button('pickLatest', 'Latest start'), button('pickFixed', 'Use fixed time'), button('pickZone', 'Time zone')),
+    row(button('pickSave', 'Save schedule', ButtonStyle.Success), button('pickCancel', 'Cancel')),
+  ], note);
+}
+
+function draftKey(interaction) {
+  return interaction.message?.id && interaction.user?.id
+    ? `${interaction.guild.id}:${interaction.user.id}:${interaction.message.id}` : null;
+}
+function pruneDrafts(now) {
+  for (const [key, draft] of drafts) if (draft.expiresAt <= now) drafts.delete(key);
+}
 
 export function nightPanel(config, reward, note) {
   const status = config.enabled ? 'On' : 'Off';
@@ -50,31 +107,83 @@ export async function manageGameNight(interaction, client, action = 'open') {
   if (championActions.includes(action) && !interaction.memberPermissions.has(PermissionFlagsBits.ManageRoles)) {
     return whisper('You need Manage Roles to change Champion settings.');
   }
-  const fields = action === 'schedule' || action === 'duration';
-  if (!fields) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const key = draftKey(interaction);
+  const now = Date.now();
+  pruneDrafts(now);
+  let draft = key && drafts.get(key);
   const view = async note => nightPanel(await game.weekly.settings(guild.id), await game.champion.settings(guild.id), note);
   try {
-    const cfg = await game.weekly.settings(guild.id);
-    if (action === 'open') return interaction.editReply(await view());
-    if (fields && interaction.isButton()) {
-      const modal = new ModalBuilder().setCustomId(id(action === 'schedule' ? 'saveSchedule' : 'saveDuration'))
-        .setTitle(action === 'schedule' ? 'Weekly Quick Game' : 'Champion role duration');
-      if (action === 'schedule') {
-        modal.addComponents(field('day', 'Day (e.g. Saturday)', cfg.weekday, 12),
-          field('time', 'Earliest start (24-hour HH:MM)', cfg.time, 5),
-          field('endTime', 'Latest start (optional for a fixed time)', cfg.endTime, 5, false),
-          field('tz', 'Time zone (e.g. Asia/Kolkata)', cfg.timeZone ?? 'Asia/Kolkata', 64));
-      } else modal.addComponents(field('duration', '24h, 7d, or default', null, 8));
+    if (action === 'open') {
+      // The entry button is on the public dashboard; keep the initial controls private.
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      return interaction.editReply(await view());
+    }
+    if (action === 'duration' && interaction.isButton()) {
+      const modal = new ModalBuilder().setCustomId(id('saveDuration')).setTitle('Champion role duration')
+        .addComponents(field('duration', '24h, 7d, or default', null, 8));
       return interaction.showModal(modal);
     }
+    if (action === 'pickZone' && draft && interaction.isButton()) {
+      const modal = new ModalBuilder().setCustomId(id('pickSaveZone')).setTitle('Quick Game time zone')
+        .addComponents(field('tz', 'Time zone (e.g. Asia/Kolkata)', draft.timeZone, 64));
+      return interaction.showModal(modal);
+    }
+
+    if (!interaction.message?.id || (interaction.isModalSubmit?.() && !interaction.isFromMessage?.())) {
+      return whisper('Open a fresh Manage Quick Game panel and try again.');
+    }
+    await interaction.deferUpdate();
     const done = async msg => interaction.editReply(await view(msg));
     if (championActions.includes(action) && game.hasSession(guild.id)) return done('End the current Quick Game before changing the reward.');
-    if (action === 'saveSchedule' && interaction.isModalSubmit()) {
-      const read = key => interaction.fields.getTextInputValue(key);
-      const weekly = parseWeekly(read('day'), read('time'), read('tz'), read('endTime'));
-      if (!weekly) return done('Use a weekday, a 24-hour start time, and a zone like Asia/Kolkata. If you set a latest time, it must be later on the same day.');
-      await game.weekly.save(guild.id, { ...weekly, enabled: false });
-      return done('Schedule saved. Enable weekly start when you’re ready.');
+    const cfg = await game.weekly.settings(guild.id);
+    if (action === 'schedule' && key && interaction.isButton()) {
+      draft = {
+        weekday: cfg.weekday ?? 'Sat', time: cfg.time ?? '20:00', endTime: cfg.endTime ?? null,
+        timeZone: cfg.timeZone ?? 'Asia/Kolkata', expiresAt: now + DRAFT_MS,
+      };
+      drafts.set(key, draft);
+      return interaction.editReply(schedulePicker(draft));
+    }
+    if (action.startsWith('pick')) {
+      if (!draft) return done('That schedule editor expired. Open Set day & time window to try again.');
+      draft.expiresAt = now + DRAFT_MS;
+      const value = interaction.isStringSelectMenu?.() ? interaction.values[0] : null;
+      if (action === 'pickDay' && dayOptions.some(([day]) => day === value)) draft.weekday = value;
+      if (action === 'pickEarliest' || action === 'pickLatest') {
+        draft.editor = action === 'pickEarliest' ? 'time' : 'endTime';
+        draft.editTime = draft[draft.editor] ?? draft.time;
+        draft.minuteGroup = Math.floor(Number(draft.editTime.slice(3)) / 20);
+      }
+      if (draft.editor && action === 'pickHour' && hours.some(([hour]) => hour === value)) draft.editTime = `${value}:${draft.editTime.slice(3)}`;
+      if (draft.editor && action === 'pickMinuteGroup' && ['0', '1', '2'].includes(value)) draft.minuteGroup = Number(value);
+      if (draft.editor && action === 'pickMinute' && minutes(draft.minuteGroup).some(([min]) => min === value)) draft.editTime = `${draft.editTime.slice(0, 2)}:${value}`;
+      if (draft.editor && action === 'pickTimeDone') {
+        draft[draft.editor] = draft.editTime;
+        draft.editor = null;
+      }
+      if (action === 'pickTimeBack') draft.editor = null;
+      if (action === 'pickFixed') draft.endTime = null;
+      if (action === 'pickSaveZone' && interaction.isModalSubmit()) {
+        const valid = parseWeekly('Saturday', '20:00', interaction.fields.getTextInputValue('tz'));
+        if (!valid) return interaction.editReply(schedulePicker(draft, 'Use a time zone like Asia/Kolkata. Your other selections are unchanged.'));
+        draft.timeZone = valid.timeZone;
+      }
+      if (action === 'pickCancel') {
+        drafts.delete(key);
+        return done('Schedule not changed.');
+      }
+      if (action === 'pickSave') {
+        const weekly = parseWeekly(draft.weekday, draft.time, draft.timeZone, draft.endTime ?? '');
+        if (!weekly) return interaction.editReply(schedulePicker(draft, 'Latest start must be later on the same day. Or choose Use fixed time.'));
+        if (['weekday', 'time', 'endTime', 'timeZone'].every(field => (cfg[field] ?? null) === weekly[field])) {
+          drafts.delete(key);
+          return done('Schedule unchanged.');
+        }
+        await game.weekly.save(guild.id, { ...weekly, enabled: false });
+        drafts.delete(key);
+        return done('Schedule saved. Enable weekly start when you’re ready.');
+      }
+      return interaction.editReply(schedulePicker(draft));
     }
     if (action === 'channel' && interaction.isChannelSelectMenu()) {
       const channelId = interaction.values[0];
@@ -121,7 +230,7 @@ export async function manageGameNight(interaction, client, action = 'open') {
     return done('Unknown Quick Game action.');
   } catch {
     const message = 'Could not open or save Quick Game settings. Try again.';
-    return interaction.deferred ? interaction.editReply({ content: message }).catch(() => {}) : whisper(message).catch(() => {});
+    return interaction.deferred ? interaction.editReply({ content: message, allowedMentions: { parse: [] } }).catch(() => {}) : whisper(message).catch(() => {});
   }
 }
 

@@ -127,32 +127,103 @@ test('Manage Quick Game opens private controls without enabling or pinging anyth
   assert.match(role.replies[0].content, /Manage Roles/);
 });
 
-test('Quick Game setup exposes and saves a weekly window without enabling a ping', async () => {
+function configInteraction(action, kind = 'button', value, messageId = 'quick-setup') {
+  const event = button('takina_nightpanel_' + action, manageServer);
+  event.message = { id: messageId };
+  event.user = { id: 'manager' };
+  event.isButton = () => kind === 'button';
+  event.isStringSelectMenu = () => kind === 'select';
+  event.isModalSubmit = () => kind === 'modal';
+  event.isFromMessage = () => true;
+  event.isChannelSelectMenu = () => kind === 'channel';
+  event.isRoleSelectMenu = () => kind === 'role';
+  event.values = [value];
+  event.fields = { getTextInputValue: () => value };
+  event.deferReply = async () => assert.fail('Must not open another reply for setup edits');
+  event.deferUpdate = async () => { event.updated = event.message.id; };
+  event.showModal = async modal => { event.modal = modal.toJSON(); };
+  return event;
+}
+
+function scheduleFixture() {
   let data = {};
   const saved = [];
-  const gameNight = {
+  const client = { gameNight: {
     weekly: {
       settings: async () => data,
       save: async (_guild, patch) => { saved.push(patch); data = { ...data, ...patch }; },
     },
     champion: { settings: async () => ({ durationText: '7d' }) },
+  } };
+  const send = async (action, kind, value) => {
+    const e = configInteraction(action, kind, value);
+    await interactionCreate.execute(e, client);
+    assert.equal(e.updated, e.message.id);
+    return e.replies.at(-1);
   };
-  const open = button('takina_nightpanel_schedule', manageServer);
-  open.showModal = async modal => { open.modal = modal.toJSON(); };
-  await interactionCreate.execute(open, { gameNight });
-  const end = open.modal.components.map(row => row.components[0]).find(field => field.custom_id === 'endTime');
-  assert.equal(end.required, false);
-  assert.deepEqual(saved, []);
+  return { client, saved, send };
+}
 
-  const submit = button(open.modal.custom_id, manageServer);
-  submit.isButton = () => false;
-  submit.isModalSubmit = () => true;
-  const input = { day: 'Saturday', time: '20:00', endTime: '22:00', tz: 'Asia/Kolkata' };
-  submit.fields = { getTextInputValue: name => input[name] };
-  await interactionCreate.execute(submit, { gameNight });
-  assert.equal(saved[0].enabled, false);
-  assert.equal(saved[0].weekday, 'Sat');
-  assert.equal(saved[0].time, '20:00');
-  assert.equal(saved[0].endTime, '22:00');
-  assert.match(submit.replies.at(-1).embeds[0].toJSON().fields[0].value, /20:00–22:00 \(random\)/);
+test('the weekly time picker saves a chosen window by editing the same message', async () => {
+  const f = scheduleFixture();
+  const start = await f.send('schedule');
+  assert.equal(start.embeds[0].toJSON().title, 'Set Quick Game schedule');
+  assert.equal(start.components[0].toJSON().components[0].options.length, 7);
+  await f.send('pickDay', 'select', 'Fri');
+  const earliest = await f.send('pickEarliest');
+  assert.equal(earliest.components[0].toJSON().components[0].options.length, 24);
+  await f.send('pickHour', 'select', '20');
+  await f.send('pickMinuteGroup', 'select', '1');
+  await f.send('pickMinute', 'select', '37');
+  await f.send('pickTimeDone');
+  await f.send('pickLatest');
+  await f.send('pickHour', 'select', '22');
+  await f.send('pickMinuteGroup', 'select', '0');
+  await f.send('pickMinute', 'select', '05');
+  await f.send('pickTimeDone');
+  assert.deepEqual(f.saved, []);
+  const zone = configInteraction('pickZone');
+  await interactionCreate.execute(zone, f.client);
+  assert.equal(zone.modal.title, 'Quick Game time zone');
+  await f.send('pickSaveZone', 'modal', 'Asia/Tokyo');
+  const savedView = await f.send('pickSave');
+  assert.deepEqual(f.saved, [{ weekday: 'Fri', time: '20:37', endTime: '22:05', timeZone: 'Asia/Tokyo', enabled: false }]);
+  assert.match(savedView.content, /Schedule saved/);
+  assert.match(savedView.embeds[0].toJSON().fields[0].value, /20:37–22:05 \(random\)/);
+});
+
+test('an invalid window keeps the picker open; fixed time and Cancel work', async () => {
+  const f = scheduleFixture();
+  await f.send('schedule');
+  await f.send('pickLatest');
+  await f.send('pickTimeDone');
+  const error = await f.send('pickSave');
+  assert.match(error.content, /Latest start must be later/);
+  assert.deepEqual(f.saved, []);
+  await f.send('pickFixed');
+  await f.send('pickSave');
+  assert.equal(f.saved[0].endTime, null);
+  await f.send('schedule');
+  await f.send('pickDay', 'select', 'Mon');
+  const cancel = await f.send('pickCancel');
+  assert.match(cancel.content, /not changed/);
+  assert.equal(f.saved.length, 1);
+});
+
+test('normal controls and modal confirmation edit the same private panel', async () => {
+  const f = scheduleFixture();
+  const clear = await f.send('clearPing');
+  assert.deepEqual(f.saved, [{ pingRoleId: null }]);
+  assert.match(clear.content, /no longer ping/);
+  const e = configInteraction('saveDuration', 'modal', '24h');
+  e.memberPermissions = new PermissionsBitField([PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageRoles]);
+  e.guild.members = { fetch: async () => ({ id: 'manager' }) };
+  f.client.gameNight.hasSession = () => false;
+  f.client.gameNight.champion.setDuration = async (_guild, _actor, duration) => {
+    assert.equal(duration, '24h');
+    return 'Duration saved.';
+  };
+  await interactionCreate.execute(e, f.client);
+  assert.equal(e.updated, e.message.id);
+  assert.equal(e.replies.at(-1).content, 'Duration saved.');
 });

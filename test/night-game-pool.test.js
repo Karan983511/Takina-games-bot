@@ -157,3 +157,53 @@ test('winning again with a shorter setting never cuts a current lease short', as
   await service.award(guild, ['winner']);
   assert.equal(+roleHolder.value.timedAwards.find(x => x.userId === 'winner').expiresAt, end);
 });
+
+test('Missing Letter choices all match the visible pattern, even when checking every clue', () => {
+  const seen = new Set();
+  for (let i = 0; i < 350; i++) {
+    for (const round of pickNightRounds(random).filter(game => game.id === 'gap')) {
+      const mask = round.prompt.match(/# ([A-Z_]+)/)[1];
+      assert.match(round.prompt, /\*\*Clue:\*\*/);
+      const pattern = new RegExp('^' + mask.replace('_', '[A-Z]') + '$');
+      assert.equal(round.choices.length, 4);
+      assert.equal(new Set(round.choices).size, 4);
+      round.choices.forEach(word => assert.match(word, pattern));
+      assert.equal(round.choices[round.correctIndex], round.solution);
+      seen.add(mask);
+    }
+  }
+  assert.equal(seen.size, 10);
+});
+
+test('the generated visual, alphabetical, and anagram rounds have just one valid choice', () => {
+  const sorted = value => [...value.toUpperCase()].sort().join('');
+  const seen = new Set();
+  for (let i = 0; i < 280; i++) {
+    for (const round of pickNightRounds(random)) {
+      if (!['anagram', 'count', 'double', 'alpha', 'emoji'].includes(round.id)) continue;
+      seen.add(round.id);
+      let correct;
+      if (round.id === 'anagram') {
+        const scramble = round.prompt.match(/# ([A-Z]+)/)[1];
+        assert.ok(round.choices.every(choice => choice.length === scramble.length));
+        correct = round.choices.filter(choice => sorted(choice) === sorted(scramble));
+      } else if (round.id === 'count') {
+        const target = round.prompt.match(/How many (\S+) do you see/)[1];
+        const tiles = round.prompt.split('\n\n').at(-1).split(/\s+/);
+        assert.equal(tiles.length, 14);
+        correct = [String(tiles.filter(tile => tile === target).length)];
+      } else if (round.id === 'double') {
+        const tiles = round.prompt.split('\n# ')[1].split(' ');
+        correct = round.choices.filter(choice => tiles.filter(tile => tile === choice).length === 2);
+      } else if (round.id === 'alpha') {
+        correct = [[...round.choices].sort().at(round.prompt.includes('**last**') ? -1 : 0)];
+      } else {
+        assert.match(round.prompt, /\*\*Text clue:\*\*/);
+        assert.equal(round.buttonsPerRow, 2);
+        continue;
+      }
+      assert.deepEqual(correct, [round.solution]);
+    }
+  }
+  assert.equal(seen.size, 5);
+});

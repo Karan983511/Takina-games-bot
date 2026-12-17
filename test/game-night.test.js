@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ChannelType, MessageFlags, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { GameNight } from '../src/handlers/gameNight.js';
+import { pickNightRounds } from '../src/games/nightGames.js';
 import { GameScheduler } from '../src/handlers/gameScheduler.js';
 import messageCreate from '../src/events/messageCreate.js';
 import interactionCreate from '../src/events/interactionCreate.js';
@@ -28,6 +29,7 @@ function mockSetup({ rounds = testRounds } = {}) {
   const sent = [];
   const awards = [];
   const timers = new Map();
+  const delays = [];
   let next = 0;
   const makeChannel = (id) => ({
     id, type: ChannelType.GuildText, permissionsFor: () => ({ has: () => true }),
@@ -43,7 +45,7 @@ function mockSetup({ rounds = testRounds } = {}) {
   client.scheduler = new GameScheduler(client);
   client.scheduler.questionFeeds = { refill: async () => {}, take: () => undefined };
   client.gameNight = new GameNight(client, {
-    setTimer: (fn) => { timers.set(++next, fn); return next; },
+    setTimer: (fn, ms) => { delays.push(ms); timers.set(++next, fn); return next; },
     clearTimer: (id) => timers.delete(id),
     chooseRounds: () => rounds,
     weekly: { settings: async () => ({}) },
@@ -58,7 +60,7 @@ function mockSetup({ rounds = testRounds } = {}) {
     timers.delete(id);
     await callback();
   };
-  return { sent, awards, timers, channel, other, guild, client, msg, tick };
+  return { sent, awards, timers, delays, channel, other, guild, client, msg, tick };
 }
 
 test('everyone can answer all three rounds and correct guesses score at timeout only', async () => {
@@ -195,3 +197,76 @@ test('bare .quickgame and the start announcement use the Quick Game label', asyn
   await messageCreate.execute(msg('.quickgame start'), client);
   assert.match(sent[1].content, /\*\*Quick Game is on!\*\*/);
 });
+
+function sampleRound(id) {
+  let state = 111;
+  const seeded = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 250; i++) {
+    const round = pickNightRounds(seeded).find(round => round.id === id);
+    if (round) return round;
+  }
+  assert.fail('Could not construct ' + id);
+}
+
+test('Phrase Match opens with a visible clue, four mobile-friendly buttons, and a 15-second deadline', async () => {
+  const phrase = sampleRound('typing');
+  const { client, msg, sent, delays } = mockSetup({ rounds: [phrase] });
+  let now = 1000;
+  client.gameNight.now = () => now;
+  await messageCreate.execute(msg('.quickgame start'), client);
+  const payload = sent[0];
+  assert.match(payload.embeds[0].toJSON().description, /What does this phrase mean\?/);
+  assert.match(payload.embeds[0].toJSON().description, /15 seconds/);
+  assert.deepEqual(payload.components.map(row => row.toJSON().components.length), [2, 2]);
+  assert.deepEqual(delays, [15_000]);
+  const round = client.gameNight.sessions.get('guild').round;
+  now += 14_999;
+  const early = click(round, 'early');
+  await interactionCreate.execute(early.interaction, client);
+  assert.match(early.result[0], /locked in/);
+  now++;
+  const late = click(round, 'late');
+  await interactionCreate.execute(late.interaction, client);
+  assert.match(late.result[0], /round has ended/);
+  assert.equal(round.guesses.size, 1);
+});
+
+test('Memory Flash keeps its reveal and also gets a full 15-second answer window', async () => {
+  const memory = sampleRound('memory');
+  const { client, msg, sent, delays, tick } = mockSetup({ rounds: [memory] });
+  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.equal(sent[0].components.length, 0);
+  assert.deepEqual(delays, [5000]);
+  await tick();
+  assert.match(sent[1].embeds[0].toJSON().description, /15 seconds/);
+  assert.deepEqual(delays, [5000, 15_000]);
+});
+
+for (const id of ['emoji', 'odd', 'memory', 'anagram', 'double', 'count', 'alpha', 'gap', 'riddle', 'typing']) {
+  test(`Quick Game playthrough: ${id} opens, accepts choices, reveals and scores fairly`, async () => {
+    const game = sampleRound(id);
+    const { client, msg, sent, delays, tick, awards } = mockSetup({ rounds: [game] });
+    await messageCreate.execute(msg('.quickgame start'), client);
+    if (game.reveal) {
+      assert.equal(sent.at(-1).components.length, 0, 'Preview must not allow answers');
+      await tick();
+    }
+    const payload = sent.at(-1);
+    const buttons = payload.components.flatMap(row => row.toJSON().components);
+    assert.deepEqual(buttons.map(button => button.label), game.choices);
+    assert.equal(new Set(buttons.map(button => button.custom_id)).size, 4);
+    assert.match(payload.embeds[0].toJSON().description, /15 seconds/);
+    assert.equal(delays.at(-1), 15_000);
+    const round = client.gameNight.sessions.get('guild').round;
+    const right = click(round, 'right'), wrong = click(round, 'wrong', (game.correctIndex + 1) % 4);
+    await interactionCreate.execute(wrong.interaction, client);
+    await interactionCreate.execute(right.interaction, client);
+    assert.match(right.result[0], /locked in/);
+    assert.match(wrong.result[0], /locked in/);
+    assert.deepEqual(awards, []);
+    await tick();
+    assert.deepEqual(awards, [['right']]);
+    assert.ok(sent.at(-1).embeds[0].toJSON().description.includes('Answer: **' + game.solution + '**'));
+    assert.equal(client.gameNight.hasSession('guild'), false);
+  });
+}

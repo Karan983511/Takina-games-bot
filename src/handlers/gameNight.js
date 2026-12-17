@@ -1,11 +1,11 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags } from 'discord.js';
 import { isAdmin } from '../booster/utils/validators.js';
-import { nightEmbed, pickNightRounds } from '../games/nightGames.js';
+import { nightEmbed, pickNightRounds, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 import { createNightSchedule, discordTime } from '../services/gameNightSchedule.js';
 import { createChampionService } from '../services/gameNightChampion.js';
 
 const COMMAND = /^\.quickgame(?:\s+(start|status|stop|role|duration)(?:\s+(.+))?)?$/i;
-const ANSWER_TIME = 45;
+const ANSWER_TIME_MS = QUICK_GAME_ANSWER_SECONDS * 1000;
 const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
 const BUTTON_PREFIX = 'takina_night_';
@@ -112,9 +112,13 @@ export class GameNight {
     const game = session.rounds[session.index];
     try {
       const state = game.reveal ? 'reveal' : 'open';
-      const components = game.choices ? [new ActionRowBuilder().addComponents(game.choices.map((choice, index) =>
-        new ButtonBuilder().setCustomId(BUTTON_PREFIX + index).setLabel(choice).setStyle(ButtonStyle.Secondary)
-      ))] : [];
+      const buttons = (game.choices ?? []).map((choice, index) =>
+        new ButtonBuilder().setCustomId(BUTTON_PREFIX + index).setLabel(choice).setStyle(ButtonStyle.Secondary));
+      const perRow = game.buttonsPerRow ?? 4;
+      const components = [];
+      for (let i = 0; i < buttons.length; i += perRow) {
+        components.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + perRow)));
+      }
       const copy = session.index === 0 ? '**Quick Game is on!** Everyone can answer every round. Each correct answer earns a point.\n' +
         'Fastest correct answers break score ties.\n' : '';
       const msg = await session.channel.send({
@@ -139,10 +143,10 @@ export class GameNight {
           if (this.sessions.get(session.guildId) !== session || session.round !== round) return;
           round.ready = true;
           round.openedAt = this.now();
-          session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME * 1000);
+          session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME_MS);
         }, FLASH_MS);
       } else {
-        session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME * 1000);
+        session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME_MS);
       }
     } catch {
       if (this.sessions.get(session.guildId) === session) {
@@ -165,10 +169,12 @@ export class GameNight {
       return reply('That Quick Game round has ended.');
     }
     if (!round.ready) return reply('Wait until the answers open.');
+    const elapsed = this.now() - round.openedAt;
+    if (elapsed >= ANSWER_TIME_MS) return reply('That Quick Game round has ended.');
     const userId = interaction.user.id;
     if (round.guesses.has(userId)) return reply('You already answered this round.');
     round.guesses.set(userId, {
-      choice: Number(match[1]), elapsed: Math.max(0, this.now() - round.openedAt),
+      choice: Number(match[1]), elapsed: Math.max(0, elapsed),
       order: round.guesses.size,
     });
     return reply('Answer locked in. Results appear when the timer ends.');

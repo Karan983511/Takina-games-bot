@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 
 const schema = new mongoose.Schema({
   guildId: { type: String, required: true, unique: true },
@@ -179,7 +180,7 @@ export function createNightSchedule({
         content: [
           `${mention ? `<@&${mention}> ` : ''}**Quick Game starts in 60 seconds!**`,
           `Start: ${discordTime(announcedStart)} in <#${channel.id}>.`,
-          'Three rounds, four choices each. One point per correct answer; fastest correct answers break ties.',
+          `Three rounds, four choices each, ${QUICK_GAME_ANSWER_SECONDS} seconds to answer. One point per correct answer; fastest correct answers break ties.`,
           rewardText,
         ].join('\n'),
         allowedMentions: mention ? { parse: [], roles: [mention] } : noMentions,

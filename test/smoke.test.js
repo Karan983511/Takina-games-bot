@@ -54,3 +54,32 @@ test('all eight mini-games build their opening Discord messages', () => {
     }
   }
 });
+
+test('all eight regular games handle valid answers or votes and render their ending cards', () => {
+  const serialize = card => assert.ok(card?.toJSON().title || card?.toJSON().description);
+  for (const [name, def] of Object.entries(ALL_GAMES)) {
+    const game = def.build();
+    serialize(def.timeout(game));
+    if (def.check) {
+      const answer = name === 'flag' ? game.answers[0] : String(game.answer);
+      assert.equal(def.check(game, { content: answer }), true, name);
+      assert.equal(def.check(game, { content: 'definitely not the answer!' }), false, name);
+    } else {
+      const ids = def.rows(game).flatMap(row => row.toJSON().components.map(item => item.custom_id));
+      if (def.isWyr) {
+        const [a,b] = ids.filter(def.isVote);
+        def.voteFor(game, 'first', a);
+        def.voteFor(game, 'first', b);
+        assert.deepEqual([...game.votesA, ...game.votesB], ['first']);
+        serialize(def.votersEmbed(game));
+      } else {
+        if (name === 'buttonRace') {
+          assert.ok(ids.some(id => def.isWrong(game, id)));
+          game.waiting = false;
+        }
+        assert.equal(ids.filter(id => def.isCorrect(game, id)).length, 1, name);
+      }
+    }
+    if (def.win) serialize(def.win('<@123456789012345678>', game));
+  }
+});

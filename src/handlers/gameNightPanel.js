@@ -30,7 +30,7 @@ const asFooter = progress => `Quick Game: ${progress.state}${
 }${progress.finishing ? ' · posting results' : ''}`;
 const channelText = id => id ? `<#${id}>` : 'Not configured';
 const roleText = id => id ? `<@&${id}>` : 'None';
-const gameLabel = id => nightGameChoices.find(item => item.id === id)?.title ?? 'Random mix (3 rounds)';
+const gameLabel = id => nightGameChoices.find(item => item.id === id)?.title ?? 'Random mix (5 rounds)';
 const awardKey = award => `${award.userId}:${award.roleId}:${award.expiresAt}`;
 const actorCan = (interaction, permission) => interaction.memberPermissions?.has(permission);
 const listAwards = (game, guild) => game.champion.activeAwards?.(guild) ?? Promise.resolve([]);
@@ -187,6 +187,7 @@ export async function openQuickGamePanel(msg, client) {
       return say('No usable Quick Game admin channel is configured. Open `.setup` → **Manage Quick Game** to set one.');
     }
     if (msg.channel.id !== cfg.adminChannelId) return say('Open `.quickgame` in ' + channelText(cfg.adminChannelId) + '.');
+    if (!cfg.gameType || ['random', 'riddle'].includes(cfg.gameType)) game.warmFreshQuestions?.();
     if (state.panel?.channelId === msg.channel.id) {
       Object.assign(state.panel, { page: 'main', note: null });
       try { return await refresh(game, guild, state, state.panel); }

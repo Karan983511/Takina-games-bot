@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { quickCard } from '../games/quickGameCards.js';
-import { nightEmbed, nightGameChoices, pickNightRounds, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
+import { nightEmbed, nightGameChoices, createQuickGamePicker, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 import { canHostNight, canPingNight, createQuickGameConfig, discordTime } from '../services/quickGameConfig.js';
 import { createChampionService, championSummary } from '../services/gameNightChampion.js';
+import { createQuickGameFreshQuestions } from '../services/quickGameFreshQuestions.js';
 import { openQuickGamePanel } from './gameNightPanel.js';
 
 const COMMAND = /^\.quickgame(?:\s+(.+))?$/i;
@@ -12,19 +13,28 @@ const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
 const COUNTDOWN_MS = 60_000;
 const REJECTION_COOLDOWN_MS = 15_000;
-// Worst-case gameplay is under three minutes. A lease also covers two overlapping
-// processes during deployment; orphaned games are deliberately never resumed.
+// Five rounds plus the countdown fit within this lease, with room for I/O.
+// It prevents overlap during deployment; orphaned games are never resumed.
 const LEASE_MS = 5 * 60_000;
 const BUTTON_PREFIX = 'takina_night_';
 const NO_PINGS = { parse: [] };
 const gameTitle = type => nightGameChoices.find(game => game.id === type)?.title ?? 'Random mix';
+
+function publicSource(value) {
+  if (typeof value !== 'string' || value.length > 500) return '';
+  try {
+    const url = new URL(value);
+    if (url.origin !== 'https://en.wikipedia.org' || !url.pathname.startsWith('/wiki/') || url.username || url.password) return '';
+    return `\n[Source: Wikipedia contributors](<${url.href}>) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)`;
+  } catch { return ''; }
+}
 
 export function isGameNightButton(customId) {
   return typeof customId === 'string' && customId.startsWith(BUTTON_PREFIX);
 }
 
 export class GameNight {
-  constructor(client, { setTimer = setTimeout, clearTimer = clearTimeout, chooseRounds = pickNightRounds,
+  constructor(client, { setTimer = setTimeout, clearTimer = clearTimeout, chooseRounds = createQuickGamePicker(), freshQuestions = createQuickGameFreshQuestions(),
     champion = createChampionService(), config = createQuickGameConfig(), now = Date.now } = {}) {
     this.client = client;
     this.setTimer = setTimer;
@@ -36,8 +46,14 @@ export class GameNight {
     this.rejectionAt = new Map();
     this.chooseRounds = chooseRounds;
     this.champion = champion;
+    this.freshQuestions = freshQuestions;
     this.config = config;
     this.now = now;
+  }
+
+  warmFreshQuestions() {
+    // Question fetching can never delay a launch or consume a game timer.
+    void Promise.resolve().then(() => this.freshQuestions.refill()).catch(() => {});
   }
 
   startChampionExpiry() { this.champion.start(this.client); }
@@ -175,7 +191,7 @@ export class GameNight {
       const plan = await this.plan(guild, countdown);
       if (plan.error) return plan.error;
       const { channel, role, gameType } = plan;
-      const rounds = this.chooseRounds(Math.random, gameType);
+      const rounds = this.chooseRounds(Math.random, gameType, guildId);
       if (!rounds?.length) return 'No rounds are available for that game type.';
       const token = randomUUID();
       const leaseEndsAt = this.now() + LEASE_MS;
@@ -192,6 +208,7 @@ export class GameNight {
         round: null, timer: null,
       };
       this.sessions.set(guildId, session);
+      if (rounds.some(round => round.id === 'riddle')) this.warmFreshQuestions();
       if (!countdown) {
         this.notifyPanel(guildId);
         return await this.openRound(session);
@@ -303,7 +320,12 @@ export class GameNight {
       await this.cancelSession(session, 'This Quick Game ran out of time.');
       return 'This Quick Game ran out of time.';
     }
-    const game = session.rounds[session.index];
+    const local = session.rounds[session.index];
+    let game = local;
+    if (local.id === 'riddle') {
+      try { game = this.freshQuestions.take() ?? local; }
+      catch { /* Keep the local puzzle. */ }
+    }
     try {
       const state = game.reveal ? 'reveal' : 'open';
       const buttons = (game.choices ?? []).map((choice, index) =>
@@ -403,8 +425,9 @@ export class GameNight {
     if (this.sessions.get(session.guildId) !== session) return;
     if (this.now() >= session.leaseEndsAt) return this.cancelSession(session, 'This Quick Game ran out of time.');
     const incorrectCount = round.guesses.size - correctCount;
+    const source = publicSource(round.game.sourceUrl);
     const embed = quickCard(round.game.title,
-      `**${correctCount} correct · ${incorrectCount} incorrect**\nAnswer: **${round.game.solution}**`);
+      `**${correctCount} correct · ${incorrectCount} incorrect**\nAnswer: **${round.game.solution}**${source}`);
     const top = [...session.scores.values()].reduce((max, points) => Math.max(max, points), 0);
     const leaders = [...session.scores].filter(([, score]) => score === top).map(([id]) => id);
     const winners = leaders.sort((a, b) => {

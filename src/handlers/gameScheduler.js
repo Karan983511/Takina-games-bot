@@ -41,6 +41,19 @@ export class GameScheduler {
     if (c) { clearTimeout(c); this.cooldowns.delete(guildId); }
   }
 
+  cleanupGuild(guildId) {
+    this.stopGuild(guildId);
+    const game = this.active.get(guildId);
+    if (game) {
+      game.ended = true;
+      clearTimeout(game.timeoutHandle);
+      clearTimeout(game.goHandle);
+    }
+    this.active.delete(guildId);
+    this.pendingChannels.delete(guildId);
+    this.msgRefQueue.delete(guildId);
+  }
+
   startAll() {
     for (const guild of this.client.guilds.cache.values()) {
       const cfg = this.client.config.get(guild.id);
@@ -139,6 +152,7 @@ export class GameScheduler {
     if (!enabled.length) return;
 
     const channel = await this._pickChannel(guild, cfg);
+    if (this.client.guilds.cache.get(guildId) !== guild) return;
     if (!channel || this.client.gameNight?.isChannelActive(guildId, channel.id)) {
       // Keep the regular timer alive if the event is using the only allowed channel.
       if (this.client.gameNight?.hasSession(guildId)) this._scheduleNext(guildId);
@@ -159,6 +173,7 @@ export class GameScheduler {
       const isButtonGame = gameKey in BUTTON_GAMES;
       const recovery = this.postMemory.beforePost(guild, this.client.user?.id);
       if (recovery) await recovery;
+      if (this.client.guilds.cache.get(guildId) !== guild) return;
       msg = await channel.send(
         isButtonGame
           ? { embeds: [embed], components: def.rows(game) }
@@ -171,6 +186,7 @@ export class GameScheduler {
       this.pendingChannels.delete(guildId);
     }
 
+    if (this.client.guilds.cache.get(guildId) !== guild) return;
     queue.push({ channelId: channel.id, messageId: msg.id, replyIds: [] });
     this.msgRefQueue.set(guildId, queue);
 

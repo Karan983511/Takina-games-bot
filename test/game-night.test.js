@@ -34,7 +34,7 @@ function click(round, userId, option = round.game.correctIndex, channelId = 'eve
   };
   return { interaction, result, deferred: () => deferred };
 }
-function mockSetup({ rounds = testRounds } = {}) {
+function mockSetup({ rounds = testRounds, freshQuestions } = {}) {
   const sent = [];
   const awards = [];
   const timers = new Map();
@@ -58,7 +58,8 @@ function mockSetup({ rounds = testRounds } = {}) {
   client.gameNight = new GameNight(client, {
     setTimer: (fn, ms) => { delays.push(ms); timers.set(++next, fn); return next; },
     clearTimer: (id) => timers.delete(id),
-    chooseRounds: () => rounds,
+    chooseRounds: rounds ? () => rounds : undefined,
+    freshQuestions,
     now: () => 1_770_000_000_000,
     config: {
       settings: async () => config,
@@ -250,10 +251,10 @@ test('a new instance does not replay an announced game or overlap its persisted 
   await prior.cancel(guild);
 });
 
-test('single-game selection retains each game; random mix still draws three distinct games', () => {
+test('single-game selection retains each game; random mix draws five distinct games', () => {
   const types = ['emoji', 'odd', 'memory', 'anagram', 'double', 'count', 'alpha', 'gap', 'riddle', 'typing'];
   for (const id of types) assert.deepEqual(pickNightRounds(Math.random, id).map(g => g.id), [id]);
-  assert.equal(new Set(pickNightRounds().map(g => g.id)).size, 3);
+  assert.equal(new Set(pickNightRounds().map(g => g.id)).size, 5);
 });
 
 function sampleRound(id) {
@@ -378,4 +379,59 @@ test('stale button notices are public but repeated clicks do not spam the channe
   assert.match(first.result[0], /has ended/);
   assert.deepEqual(second.result, []);
   assert.equal(second.deferred(), 1);
+});
+
+test('standard launch draws five distinct types and plays them all', async () => {
+  const { client, guild, tick, sent, awards } = mockSetup({ rounds: null });
+  assert.equal(await client.gameNight.startNow(guild), null);
+  const session = client.gameNight.sessions.get(guild.id);
+  assert.equal(session.rounds.length, 5);
+  assert.equal(new Set(session.rounds.map(round => round.id)).size, 5);
+  for (let index = 0; index < 5; index++) {
+    const round = session.round;
+    if (round.game.reveal) await tick();
+    assert.match(cardText(sent.at(-1)), new RegExp('Round ' + (index + 1) + '/5'));
+    await interactionCreate.execute(click(round, '111').interaction, client);
+    await tick();
+    if (index < 4) await tick();
+  }
+  assert.deepEqual(awards, [['111']]);
+  assert.match(cardText(sent.at(-2)), /<@111>: 5/);
+  assert.equal(client.gameNight.state(guild.id).state, 'Completed');
+});
+
+test('a cached fresh riddle keeps the same game type and only credits its source after closing', async () => {
+  const riddle = { ...testRounds[0], id: 'riddle' };
+  let taken = 0, warmed = 0;
+  const { client, guild, tick, sent } = mockSetup({
+    rounds: [riddle],
+    freshQuestions: {
+      refill: async () => { warmed++; },
+      take: () => { taken++; return { ...riddle, prompt: 'Which year was this?', choices: ['1901','1902','1903','1904'],
+        solution: '1901', sourceUrl: 'https://en.wikipedia.org/wiki/Example' }; },
+    },
+  });
+  assert.equal(await client.gameNight.startNow(guild), null);
+  assert.equal(warmed, 1);
+  assert.equal(taken, 1);
+  const session = client.gameNight.sessions.get(guild.id);
+  assert.equal(session.round.game.id, 'riddle');
+  assert.match(cardText(sent.at(-1)), /Which year was this/);
+  assert.doesNotMatch(cardText(sent.at(-1)), /wikipedia/);
+  await tick();
+  assert.match(cardText(sent.at(-2)), /Source: Wikipedia.*https:\/\/en\.wikipedia\.org\/wiki\/Example/);
+});
+
+test('a failed optional fetch leaves the local riddle playable immediately', async () => {
+  const riddle = { ...testRounds[0], id: 'riddle' };
+  const { client, guild, sent } = mockSetup({
+    rounds: [riddle],
+    freshQuestions: {
+      refill: async () => { throw new Error('provider unavailable'); },
+      take: () => undefined,
+    },
+  });
+  assert.equal(await client.gameNight.startNow(guild), null);
+  assert.match(cardText(sent.at(-1)), /Sample round/);
+  assert.equal(client.gameNight.sessions.get(guild.id).round.game, riddle);
 });

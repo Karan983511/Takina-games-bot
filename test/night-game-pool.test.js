@@ -6,11 +6,11 @@ import { createChampionService } from '../src/services/gameNightChampion.js';
 let seed = 24;
 const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
 
-test('ten different exclusive games can be picked, three distinct games per event', () => {
+test('ten different exclusive games can be picked, five distinct games per event', () => {
   const seen = new Set();
   for (let i = 0; i < 250; i++) {
     const rounds = pickNightRounds(random);
-    assert.equal(new Set(rounds.map(game => game.id)).size, 3);
+    assert.equal(new Set(rounds.map(game => game.id)).size, 5);
     for (const game of rounds) {
       seen.add(game.id);
       assert.ok(nightEmbed(game).toJSON().description);
@@ -172,7 +172,7 @@ test('Missing Letter choices all match the visible pattern, even when checking e
       seen.add(mask);
     }
   }
-  assert.equal(seen.size, 10);
+  assert.ok(seen.size >= 20, `Expected at least 20 Missing Letter patterns, got ${seen.size}`);
 });
 
 test('the generated visual, alphabetical, and anagram rounds have just one valid choice', () => {

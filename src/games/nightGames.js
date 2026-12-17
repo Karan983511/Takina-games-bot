@@ -1,4 +1,4 @@
-import { EmbedBuilder } from 'discord.js';
+import { quickCard } from './quickGameCards.js';
 
 export const QUICK_GAME_ANSWER_SECONDS = 15;
 
@@ -143,7 +143,5 @@ export function nightEmbed(game, state = 'open', correctCount = 0) {
     open: `${game.prompt}\n\nPick one button below. Everyone has **${QUICK_GAME_ANSWER_SECONDS} seconds**.`,
     done: `${correctCount ? `${correctCount} correct answer${correctCount === 1 ? '' : 's'}.` : 'Nobody got this one right.'}\nAnswer: **${game.solution}**`,
   };
-  return new EmbedBuilder().setTitle(game.title)
-    .setColor(state === 'done' ? 0x57F287 : 0xF5B942)
-    .setDescription(textByState[state]);
+  return quickCard(game.title, textByState[state]);
 }

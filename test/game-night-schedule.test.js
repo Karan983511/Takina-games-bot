@@ -63,9 +63,11 @@ test('one pre-game ping explains rounds and reward; restart keeps the time and d
   assert.equal(f.calls.length, 1);
   const notice = f.calls[0][1];
   assert.deepEqual(notice.allowedMentions, { parse: [], roles: ['pink'] });
-  assert.match(notice.content, /60 seconds/);
-  assert.match(notice.content, /Three rounds, four choices/);
-  assert.match(notice.content, /<@&reward> · 7d/);
+  assert.equal(notice.content, '<@&pink>');
+  const card = notice.embeds[0].toJSON();
+  assert.match(card.title, /60 seconds/);
+  assert.match(card.fields.find(field => field.name === 'How to play').value, /Three rounds, four choices/);
+  assert.match(card.fields.find(field => field.name.includes('Reward')).value, /<@&reward> · 7d/);
   assert.equal((await service.nextFor('guild')).announced, true);
   assert.equal(service.isPendingInChannel('guild','main'), true);
 
@@ -122,7 +124,7 @@ test('if Discord no longer allows the configured ping, the announcement is quiet
   f.setClock(start - 60_000);
   await service.tick(f.client, f.game);
   assert.deepEqual(f.calls[0][1].allowedMentions, { parse: [] });
-  assert.doesNotMatch(f.calls[0][1].content, /<@&pink>/);
+  assert.equal(f.calls[0][1].content, undefined);
 });
 
 test('.quickgame status uses a relative start time and does not ping in the reply', async () => {
@@ -130,8 +132,10 @@ test('.quickgame status uses a relative start time and does not ping in the repl
   f.client.gameNight = new GameNight(f.client, { weekly: f.boot(), champion: f.game.champion });
   await messageCreate.execute({ content: '.quickgame status', author: { bot: false }, guild: f.guild, channel: f.channel }, f.client);
   const reply = f.calls[0][1];
-  assert.match(reply.content, new RegExp(`<t:${start / 1000}:R>`));
-  assert.match(reply.content, /<#main>/);
+  assert.equal(reply.content, undefined);
+  const status = reply.embeds[0].toJSON().fields.find(field => field.name.includes('Next scheduled start')).value;
+  assert.match(status, new RegExp(`<t:${start / 1000}:R>`));
+  assert.match(status, /<#main>/);
   assert.deepEqual(reply.allowedMentions, { parse: [] });
 });
 

@@ -79,7 +79,7 @@ test('a regular member cannot post or open the admin dashboard', async () => {
     const press = button(id, noPermissions);
     await interactionCreate.execute(press, { commands: { get: () => assert.fail('Unauthorized dispatch') } });
     assert.equal(press.replies[0].flags, MessageFlags.Ephemeral);
-    assert.match(press.replies[0].content, /Manage Server/);
+    assert.match(press.replies[0].content ?? press.replies[0].embeds[0].toJSON().description, /Manage Server/);
   }
 });
 
@@ -124,7 +124,7 @@ test('Manage Quick Game opens private controls without enabling or pinging anyth
   panel.components.forEach(row => assert.ok(row.toJSON().components.length));
   const role = button('takina_nightpanel_champion', manageServer);
   await interactionCreate.execute(role, { gameNight });
-  assert.match(role.replies[0].content, /Manage Roles/);
+  assert.match(role.replies[0].embeds[0].toJSON().description, /Manage Roles/);
 });
 
 function configInteraction(action, kind = 'button', value, messageId = 'quick-setup') {
@@ -188,7 +188,7 @@ test('the weekly time picker saves a chosen window by editing the same message',
   await f.send('pickSaveZone', 'modal', 'Asia/Tokyo');
   const savedView = await f.send('pickSave');
   assert.deepEqual(f.saved, [{ weekday: 'Fri', time: '20:37', endTime: '22:05', timeZone: 'Asia/Tokyo', enabled: false }]);
-  assert.match(savedView.content, /Schedule saved/);
+  assert.match(savedView.embeds[0].toJSON().description, /Schedule saved/);
   assert.match(savedView.embeds[0].toJSON().fields[0].value, /20:37–22:05 \(random\)/);
 });
 
@@ -198,7 +198,7 @@ test('an invalid window keeps the picker open; fixed time and Cancel work', asyn
   await f.send('pickLatest');
   await f.send('pickTimeDone');
   const error = await f.send('pickSave');
-  assert.match(error.content, /Latest start must be later/);
+  assert.match(error.embeds[0].toJSON().description, /Latest start must be later/);
   assert.deepEqual(f.saved, []);
   await f.send('pickFixed');
   await f.send('pickSave');
@@ -206,7 +206,7 @@ test('an invalid window keeps the picker open; fixed time and Cancel work', asyn
   await f.send('schedule');
   await f.send('pickDay', 'select', 'Mon');
   const cancel = await f.send('pickCancel');
-  assert.match(cancel.content, /not changed/);
+  assert.match(cancel.embeds[0].toJSON().description, /not changed/);
   assert.equal(f.saved.length, 1);
 });
 
@@ -214,7 +214,7 @@ test('normal controls and modal confirmation edit the same private panel', async
   const f = scheduleFixture();
   const clear = await f.send('clearPing');
   assert.deepEqual(f.saved, [{ pingRoleId: null }]);
-  assert.match(clear.content, /no longer ping/);
+  assert.match(clear.embeds[0].toJSON().description, /no longer ping/);
   const e = configInteraction('saveDuration', 'modal', '24h');
   e.memberPermissions = new PermissionsBitField([PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageRoles]);
   e.guild.members = { fetch: async () => ({ id: 'manager' }) };
@@ -225,7 +225,7 @@ test('normal controls and modal confirmation edit the same private panel', async
   };
   await interactionCreate.execute(e, f.client);
   assert.equal(e.updated, e.message.id);
-  assert.equal(e.replies.at(-1).content, 'Duration saved.');
+  assert.match(e.replies.at(-1).embeds[0].toJSON().description, /^Duration saved\./);
 });
 
 test('Manage Champions lists awards, confirms exact removal, and edits the same panel', async () => {
@@ -257,6 +257,6 @@ test('Manage Champions lists awards, confirms exact removal, and edits the same 
   assert.equal(active.length, 1);
   const confirmId = confirmation.components[0].toJSON().components[0].custom_id;
   const done = await doAction(confirmId.replace('takina_nightpanel_', ''));
-  assert.match(done.content, /removed/);
+  assert.match(done.embeds[0].toJSON().description, /removed/);
   assert.equal(active.length, 0);
 });

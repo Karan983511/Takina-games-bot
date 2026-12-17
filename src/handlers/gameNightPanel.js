@@ -1,7 +1,8 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType, EmbedBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType,
   MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
+import { quickCard } from '../games/quickGameCards.js';
 import { championSummary } from '../services/gameNightChampion.js';
 import { canHostNight, canPingNight, parseWeekly } from '../services/gameNightSchedule.js';
 
@@ -33,8 +34,8 @@ const minutes = group => Array.from({ length: 20 }, (_, i) => {
   return [value, value];
 });
 const toPanel = (title, description, components, note) => ({
-  content: note ?? null,
-  embeds: [new EmbedBuilder().setTitle(title).setDescription(description).setColor(0xF5B942)],
+  content: null,
+  embeds: [quickCard(title, note ? `${note}\n\n${description}` : description)],
   components,
   allowedMentions: { parse: [] },
 });
@@ -106,8 +107,8 @@ function championsPanel(guild, awards, page, canRemove, note = null) {
 export function nightPanel(config, reward, note, awards = []) {
   const status = config.enabled ? 'On' : 'Off';
   const schedule = config.weekday ? `${config.weekday} · ${config.time}${config.endTime ? `–${config.endTime} (random)` : ''} · ${config.timeZone}` : 'Not set';
-  const embed = new EmbedBuilder().setTitle('Manage Quick Game').setColor(0xF5B942)
-    .setDescription('Weekly Quick Game is separate from the regular games and Booster Manager.')
+  const subtitle = 'Weekly Quick Game is separate from the regular games and Booster Manager.';
+  const embed = quickCard('Manage Quick Game', note ? `${note}\n\n${subtitle}` : subtitle)
     .addFields(
       { name: 'Weekly start', value: `${status} · ${schedule}`, inline: true },
       { name: 'Quick Game channel', value: config.channelId ? `<#${config.channelId}>` : 'Not set', inline: true },
@@ -118,7 +119,7 @@ export function nightPanel(config, reward, note, awards = []) {
       { name: 'Current Champions', value: championSummary(awards) },
     );
   return {
-    content: note ?? null, embeds: [embed],
+    content: null, embeds: [embed],
     components: [
       row(new ChannelSelectMenuBuilder().setCustomId(id('channel')).setPlaceholder('Choose the event channel').addChannelTypes(ChannelType.GuildText)),
       row(new RoleSelectMenuBuilder().setCustomId(id('ping')).setPlaceholder('Choose the ping role')),
@@ -130,7 +131,7 @@ export function nightPanel(config, reward, note, awards = []) {
 }
 
 export async function manageGameNight(interaction, client, action = 'open') {
-  const whisper = content => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  const whisper = content => interaction.reply({ embeds: [quickCard('Manage Quick Game', content)], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   if (!interaction.guild || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
     return whisper('You need Manage Server to open or change Quick Game controls.');
   }
@@ -289,7 +290,7 @@ export async function manageGameNight(interaction, client, action = 'open') {
     return done('Unknown Quick Game action.');
   } catch {
     const message = 'Could not open or save Quick Game settings. Try again.';
-    return interaction.deferred ? interaction.editReply({ content: message, allowedMentions: { parse: [] } }).catch(() => {}) : whisper(message).catch(() => {});
+    return interaction.deferred ? interaction.editReply({ content: null, embeds: [quickCard('Manage Quick Game', message)], allowedMentions: { parse: [] } }).catch(() => {}) : whisper(message).catch(() => {});
   }
 }
 

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { quickCard } from '../games/quickGameCards.js';
 import { QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 
 const schema = new mongoose.Schema({
@@ -154,9 +155,9 @@ export function createNightSchedule({
       if (!await change(guild.id, cfg, clearPlan)) return;
       if (hostable && !busy) {
         const error = await gameNight.startNight(guild, channel, { ...cfg, pingRoleId: null });
-        if (error) await channel.send({ content: 'Quick Game couldn’t start this week. Check `.quickgame status` for the next start.', allowedMentions: noMentions });
+        if (error) await channel.send({ embeds: [quickCard('Quick Game postponed', 'Check `.quickgame status` for the next start.')], allowedMentions: noMentions });
       } else if (hostable) {
-        await channel.send({ content: 'Quick Game couldn’t start because a game is already running here. Check `.quickgame status` for the next start.', allowedMentions: noMentions });
+        await channel.send({ embeds: [quickCard('Quick Game postponed', 'A game is already running here. Check `.quickgame status` for the next start.')], allowedMentions: noMentions });
       }
       return;
     }
@@ -177,12 +178,12 @@ export function createNightSchedule({
       const rewardText = rewardRole ? `Champion reward: <@&${rewardRole.id}> · ${reward.durationText ?? '7d'}.` :
         'No Champion role is configured for this event.';
       const msg = await channel.send({
-        content: [
-          `${mention ? `<@&${mention}> ` : ''}**Quick Game starts in 60 seconds!**`,
-          `Start: ${discordTime(announcedStart)} in <#${channel.id}>.`,
-          `Three rounds, four choices each, ${QUICK_GAME_ANSWER_SECONDS} seconds to answer. One point per correct answer; fastest correct answers break ties.`,
-          rewardText,
-        ].join('\n'),
+        ...(mention ? { content: `<@&${mention}>` } : {}),
+        embeds: [quickCard('⏳ Quick Game starts in 60 seconds', `Get ready in <#${channel.id}>.`).addFields(
+          { name: 'Starts', value: discordTime(announcedStart) },
+          { name: 'How to play', value: `Three rounds, four choices each, ${QUICK_GAME_ANSWER_SECONDS} seconds to answer. One point per correct answer; fastest correct answers break ties.` },
+          { name: '🏆 Reward', value: rewardText },
+        )],
         allowedMentions: mention ? { parse: [], roles: [mention] } : noMentions,
       });
       const startsAt = Math.max(announcedStart, (msg?.createdTimestamp ?? +now()) + MINUTE);

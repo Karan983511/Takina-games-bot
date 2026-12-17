@@ -12,6 +12,7 @@ import BoosterSettings from '../booster/models/BoosterSettings.js';
 import { buildRoleListPayload } from '../booster/utils/roleListBuilder.js';
 import { isBooster, isAdmin } from '../booster/utils/validators.js';
 import { isSetupDashboardCommand, postSetupDashboard } from '../handlers/setupDashboard.js';
+import { helpPage } from '../handlers/helpMenu.js';
 
 function getRoleEmoji(role) {
   if (role.unicodeEmoji) return role.unicodeEmoji;
@@ -38,57 +39,9 @@ export default {
     if (isSetupDashboardCommand(lower)) return postSetupDashboard(message, client);
     if (await client.gameNight?.command(message)) return;
 
-    // ── .help / .type ─────────────────────────────────────────────────────────────────
-    if (lower === '.help' || lower === '.type') {
-      return message.channel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xF47FFF)
-            .setTitle('📖 Bot Help')
-            .setDescription('Commands for games, Game Night, and custom booster roles.')
-            .addFields(
-              {
-                name: '🎮 Game Night',
-                value: [
-                  '`.quickgame status` — Check the current score',
-                  '`.quickgame start` — Play 3 different games picked from 10 (Manage Server)',
-                  '`.quickgame stop` — End the event early (Manage Server)',
-                  '`.quickgame role ROLE_ID` — Choose the role awarded to the single winner (Manage Roles)',
-                  '`.quickgame role off` — Turn off future Champion awards (Manage Roles)',
-                  '`.quickgame duration 24h` or `.quickgame duration 7d` — Set how long future awards last (Manage Roles)',
-                  'Everyone can answer every round. Each correct answer earns a point; rounds advance automatically.',
-                ].join('\n'),
-              },
-              {
-                name: '🎨 Custom Role Commands',
-                value: [
-                  '`.role setup` — Create or edit your custom booster role',
-                  '`.role info` — View your role\'s name, color, icon & sharing',
-                  '`.role overview` — See all active custom roles & next rotation time',
-                  '`.role give @user` — Share your role with another member',
-                  '`.role remove @user` — Remove a member from your role',
-                  '`.role manage` — Manage a role shared with you (hide, unhide, or remove yourself)',
-                  '`.role reset` — Reset your role to default settings (keeps the role)',
-                  '`.role delete` — Permanently delete your custom role',
-                ].join('\n'),
-              },
-              {
-                name: '🎁 Loot',
-                value: '`.loot` — View your unlocked reward roles and equip/unequip them',
-              },
-              {
-                name: '⚙️ Admin',
-                value: [
-                  '`.setup` or `.bsetup` — Post the dashboard with the Manage Game Night button',
-                  '`/setup` — Configure regular games, channels, timing, and rewards',
-                  '`/bsetup` — Configure custom booster roles, eligibility, rotation, and logs',
-                ].join('\n'),
-              },
-            )
-            .setFooter({ text: 'Custom roles are available to eligible members only.' }),
-        ],
-      });
-    }
+    if (lower === '.help') return message.channel.send(helpPage());
+    // Don't interpret the retired help alias as a guess or role-editor input.
+    if (lower === '.type') return;
 
     // ── .role commands ────────────────────────────────────────────────────────
     if (lower.startsWith('.role')) {

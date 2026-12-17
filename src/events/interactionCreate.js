@@ -9,6 +9,7 @@ import {
 import { handleSetupDashboardButton } from '../handlers/setupDashboard.js';
 import { manageGameNight, nightPanelAction } from '../handlers/gameNightPanel.js';
 import { isGameNightButton } from '../handlers/gameNight.js';
+import { helpButtonPage, helpPage } from '../handlers/helpMenu.js';
 
 function getRoleEmoji(role) {
   if (role.unicodeEmoji) return role.unicodeEmoji;
@@ -35,6 +36,13 @@ export default {
     }
 
     const customId = interaction.customId;
+    const helpTarget = helpButtonPage(customId);
+    if (helpTarget && interaction.isButton()) {
+      const botId = client.user?.id;
+      if (!interaction.guildId || !botId || interaction.message?.author?.id !== botId) return;
+      return interaction.update(helpPage(helpTarget));
+    }
+
     const nightAction = nightPanelAction(customId);
     if (nightAction) return manageGameNight(interaction, client, nightAction);
 

@@ -49,7 +49,7 @@ Eligible members (boosters, or a custom eligibility role) can create their own c
 
 | Command | Description |
 |---------|-------------|
-| `.help` or `.type` | Command guide for games, Game Night, and booster roles |
+| `.help` | Opens Members help. Use the one button to switch between Members and Admins in the same message. Opening the Admins guide does not grant command permissions. |
 | `.role setup` | Create or edit your custom role (name, color, icon) |
 | `.role info` | View your role's details and who it's shared with |
 | `.role overview` | See all active custom roles and the next rotation time |

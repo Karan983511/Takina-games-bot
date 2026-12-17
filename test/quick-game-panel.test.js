@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ChannelType, MessageFlags, PermissionsBitField, PermissionFlagsBits } from 'discord.js';
+import { ChannelType, PermissionsBitField, PermissionFlagsBits } from 'discord.js';
 import { GameNight } from '../src/handlers/gameNight.js';
 import { ConfigService } from '../src/services/configService.js';
 import messageCreate from '../src/events/messageCreate.js';
@@ -79,8 +79,15 @@ function fixture(initial = {}) {
       reply: async payload => { i.replied = true; replies.push(payload); },
       showModal: async modal => { i.modal = modal.toJSON(); },
       deferUpdate: async () => { i.deferred = true; },
-      deferReply: async payload => { i.deferred = true; i.flags = payload.flags; },
-      editReply: async payload => { replies.push(payload); },
+      deferReply: async payload => { i.deferred = true; i.flags = payload?.flags; },
+      editReply: async payload => {
+        replies.push(payload);
+        if (customId === 'takina_dashboard_night') {
+          i.published = { id: 'bootstrap', channelId: m.channelId, author: { id: botId }, payload,
+            edit: async value => { i.published.payload = value; } };
+          return i.published;
+        }
+      },
       followUp: async payload => { replies.push(payload); },
     };
     await interactionCreate.execute(i, client);
@@ -113,11 +120,9 @@ test('bootstrap, configure, preview, announce, play and award through real Disco
   await f.run('.setup');
   const overview = f.sent[0];
   const { replies, i } = await f.press(overview, 'takina_dashboard_night');
-  assert.equal(i.flags, MessageFlags.Ephemeral);
-  const setup = {
-    id: 'private', payload: replies[0], channelId: adminId, author: { id: botId },
-    flags: { has: flag => flag === MessageFlags.Ephemeral }, interactionMetadata: { user: { id: managerId } },
-  };
+  assert.equal(i.flags, undefined);
+  assert.ok(replies[0].embeds.length);
+  const setup = i.published;
   await f.click(setup, 'bootstrapAdmin', 'channel', adminId);
   assert.equal(f.cfg.adminChannelId, adminId);
   await f.run('.quickgame');
@@ -141,7 +146,7 @@ test('bootstrap, configure, preview, announce, play and award through real Disco
   assert.equal(f.reward.durationText, '1d');
   await f.click(panel, 'home');
   const preview = await f.click(panel, 'preview');
-  assert.equal(preview.i.flags, MessageFlags.Ephemeral);
+  assert.equal(preview.i.flags, undefined);
   assert.equal(preview.replies[0].content, undefined);
   assert.match(embed(preview.replies[0]).title, /preview/i);
   assert.equal(f.sent.length, 2);
@@ -160,13 +165,14 @@ test('bootstrap, configure, preview, announce, play and award through real Disco
   assert.equal(component(panel.payload, 'start').disabled, true);
   const question = f.sent.at(-1);
   const answer = components(question.payload)[0];
-  const feedback = [];
+  let acknowledged = false;
   await interactionCreate.execute({
     customId: answer.custom_id, guildId, channelId: eventId, message: question, user: { id: winnerId },
-    isButton: () => true, isChatInputCommand: () => false, reply: async payload => feedback.push(payload),
-    editReply: async payload => feedback.push(payload),
+    isButton: () => true, isChatInputCommand: () => false,
+    deferUpdate: async () => { acknowledged = true; },
+    reply: async () => assert.fail('A valid answer must not post a reply'),
   }, f.client);
-  assert.match(embed(feedback[0]).description, /locked/i);
+  assert.equal(acknowledged, true);
   await f.tick(15_000);
   await until(() => /Completed/.test(stateText(panel.payload)));
   const [result, winner] = f.sent.slice(-2).map(m => m.payload);
@@ -190,7 +196,7 @@ test('wrong channel, non-admins and stale or spoofed controls never launch a gam
   const id = component(panel.payload, 'announce').custom_id;
   for (const [m, perms] of [[panel, new PermissionsBitField()], [{ ...panel, id: 'old' }, permissions], [{ ...panel, author: { id: 'other-bot' } }, permissions]]) {
     const result = await f.press(m, id, 'button', undefined, perms);
-    assert.equal(result.replies[0].flags, MessageFlags.Ephemeral);
+    assert.equal(result.replies[0].flags, undefined);
     assert.ok(result.replies[0].embeds.length);
   }
   assert.equal(f.timers.size, 0);
@@ -226,4 +232,18 @@ test('Champion removal requires Manage Roles and affects only the confirmed awar
   assert.deepEqual(f.awards, [first, second]);
   await f.press(panel, confirmation.custom_id);
   assert.deepEqual(f.awards, [second]);
+});
+
+test('a public bootstrap rejects controls from a replaced setup message', async () => {
+  const f = fixture();
+  await f.run('.setup');
+  const overview = f.sent[0];
+  const first = (await f.press(overview, 'takina_dashboard_night')).i.published;
+  const oldPayload = first.payload;
+  const second = (await f.press(overview, 'takina_dashboard_night')).i.published;
+  const denied = await f.click({ ...first, id: 'old-id', payload: oldPayload }, 'bootstrapAdmin', 'channel', adminId);
+  assert.match(embed(denied.replies[0]).description, /current|expired/);
+  assert.equal(f.cfg.adminChannelId, undefined);
+  await f.click(second, 'bootstrapAdmin', 'channel', adminId);
+  assert.equal(f.cfg.adminChannelId, adminId);
 });

@@ -3,7 +3,6 @@ import {
   PermissionFlagsBits,
 } from 'discord.js';
 import { manageGameNight } from './gameNightPanel.js';
-import { quickCard } from '../games/quickGameCards.js';
 import mongoose from 'mongoose';
 import { isAdmin } from '../booster/utils/validators.js';
 
@@ -25,7 +24,7 @@ export async function postSetupDashboard(message, client) {
   const embed = new EmbedBuilder()
     .setColor(0xF47FFF)
     .setTitle('Takina Setup')
-    .setDescription('Everyone can see this overview. The buttons open private controls for members with Manage Server.')
+    .setDescription('Manage Server is required for all controls. Quick Game panels are visible in chat; Games and Boosters open privately.')
     .addFields(
       { name: 'Games', value: `Auto-games: ${games.enabled ? 'on' : 'off'} · ${games.enabledCount} enabled`, inline: true },
       { name: 'Booster Manager', value: 'Custom roles, sharing, rotation, and retention.', inline: true },
@@ -52,12 +51,11 @@ export async function handleSetupDashboardButton(interaction, client) {
   const action = BUTTONS.get(interaction.customId);
   if (!action || !interaction.isButton()) return;
 
+  if (action.command === 'night') return manageGameNight(interaction, client);
   if (!interaction.guildId || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-    const error = 'You need Manage Server to open these controls.';
-    return interaction.reply({ ...(action.command === 'night' ? { embeds: [quickCard('Quick Game', error)], allowedMentions: { parse: [] } } : { content: error }), flags: MessageFlags.Ephemeral });
+    return interaction.reply({ content: 'You need Manage Server to open these controls.', flags: MessageFlags.Ephemeral });
   }
 
-  if (action.command === 'night') return manageGameNight(interaction, client);
   const command = client.commands.get(action.command);
   if (!command?.execute) {
     return interaction.reply({ content: 'This setup menu is not available right now.', flags: MessageFlags.Ephemeral });

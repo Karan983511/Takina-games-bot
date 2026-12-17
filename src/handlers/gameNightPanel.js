@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType,
-  MessageFlags, ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder,
+  ModalBuilder, PermissionFlagsBits, RoleSelectMenuBuilder, StringSelectMenuBuilder,
   TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { nightGameChoices } from '../games/nightGames.js';
@@ -13,6 +13,7 @@ const NO_PINGS = { parse: [] };
 const PANEL_TITLE = '🎮 Quick Game control panel';
 const PANEL_WAIT = 'Open a fresh panel with `.quickgame` in the admin channel.';
 const PAGE_SIZE = 8;
+const BOOTSTRAP_MS = 15 * 60_000;
 const sessions = new WeakMap();
 
 const row = (...components) => new ActionRowBuilder().addComponents(...components);
@@ -38,7 +39,7 @@ function stateFor(client, id) {
   let byGuild = sessions.get(client);
   if (!byGuild) sessions.set(client, byGuild = new Map());
   let state = byGuild.get(id);
-  if (!state) byGuild.set(id, state = { queue: Promise.resolve(), panel: null });
+  if (!state) byGuild.set(id, state = { queue: Promise.resolve(), panel: null, bootstrap: null });
   return state;
 }
 
@@ -213,40 +214,54 @@ function actionAllowed(page, action) {
 }
 
 export async function manageGameNight(interaction, client, action = 'open') {
-  const whisper = (response) => {
+  const respond = (response) => {
     const payload = typeof response === 'string' ? notePayload(response) : response;
-    if (interaction.deferred || interaction.replied) return interaction.followUp({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
-    return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+    if (interaction.deferred || interaction.replied) return interaction.followUp(payload).catch(() => {});
+    return interaction.reply(payload).catch(() => {});
   };
   const guild = interaction.guild;
   if (!guild || !actorCan(interaction, PermissionFlagsBits.ManageGuild)) {
-    return whisper('You need Manage Server to open or change Quick Game controls.');
+    return respond('You need Manage Server to open or change Quick Game controls.');
   }
   const game = client.gameNight;
   const state = stateFor(client, guild.id);
   try {
     if (action === 'open') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const cfg = await game.config.settings(guild.id);
-      if (canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
-        return await interaction.editReply(notePayload('Open `.quickgame` in ' + channelText(cfg.adminChannelId) + '.'));
-      }
-      return await interaction.editReply(setupPayload());
-    }
-
-    const authored = interaction.message?.author?.id === client.user?.id && !!client.user?.id;
-    if (!authored || !interaction.message?.id) return whisper(PANEL_WAIT);
-
-    if (action === 'bootstrapAdmin') {
-      if (!interaction.isChannelSelectMenu() || !interaction.message.flags?.has(MessageFlags.Ephemeral) ||
-          (interaction.message.interactionMetadata?.user?.id ?? interaction.message.interaction?.user?.id) !== interaction.user.id) {
-        return whisper('Open a fresh **Manage Quick Game** panel from `.setup` to choose the admin channel.');
-      }
-      await interaction.deferUpdate();
+      await interaction.deferReply();
       return await serial(state, async () => {
         const cfg = await game.config.settings(guild.id);
         if (canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
-          return await interaction.editReply(notePayload('The admin channel is already set to ' + channelText(cfg.adminChannelId) + '. Run `.quickgame` there.'));
+          return interaction.editReply(notePayload('Open `.quickgame` in ' + channelText(cfg.adminChannelId) + '.'));
+        }
+        const original = state.bootstrap;
+        state.bootstrap = null;
+        await original?.message.edit(notePayload('A newer Quick Game setup panel replaced these controls.')).catch(() => {});
+        const posted = await interaction.editReply(setupPayload());
+        if (posted?.id) state.bootstrap = {
+          message: posted, channelId: interaction.channelId, actorId: interaction.user.id,
+          expiresAt: Date.now() + BOOTSTRAP_MS,
+        };
+      });
+    }
+
+    const authored = interaction.message?.author?.id === client.user?.id && !!client.user?.id;
+    if (!authored || !interaction.message?.id) return respond(PANEL_WAIT);
+
+    if (action === 'bootstrapAdmin') {
+      const bootstrap = state.bootstrap;
+      const matches = () => bootstrap && state.bootstrap === bootstrap &&
+        bootstrap.message.id === interaction.message.id && bootstrap.channelId === interaction.channelId &&
+        bootstrap.actorId === interaction.user.id && bootstrap.expiresAt > Date.now();
+      if (!interaction.isChannelSelectMenu() || !matches()) {
+        return respond('Only the admin who opened the current **Manage Quick Game** setup can use it. If it expired, open a fresh one from `.setup`.');
+      }
+      await interaction.deferUpdate();
+      return await serial(state, async () => {
+        if (!matches()) return respond('This setup panel expired or was replaced. Open a fresh one from `.setup`.');
+        const cfg = await game.config.settings(guild.id);
+        if (canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
+          state.bootstrap = null;
+          return interaction.editReply(notePayload('The admin channel is already set to ' + channelText(cfg.adminChannelId) + '. Run `.quickgame` there.'));
         }
         const channelId = interaction.values[0];
         if (!canHostNight(guild, guild.channels.cache.get(channelId))) {
@@ -255,27 +270,28 @@ export async function manageGameNight(interaction, client, action = 'open') {
           return interaction.editReply(payload);
         }
         await game.config.save(guild.id, { adminChannelId: channelId });
+        state.bootstrap = null;
         if (state.panel) await discard(game, guild, state, 'These controls moved. ' + PANEL_WAIT);
-        return await interaction.editReply(notePayload('Admin channel saved: ' + channelText(channelId) + '. Run `.quickgame` there.'));
+        return interaction.editReply(notePayload('Admin channel saved: ' + channelText(channelId) + '. Run `.quickgame` there.'));
       });
     }
 
     const panel = state.panel;
-    if (!panel || panel.message.id !== interaction.message.id || panel.channelId !== interaction.channelId) return whisper(PANEL_WAIT);
-    if (!actionAllowed(panel.page, action)) return whisper('That control is no longer on this page. Try the current controls.');
+    if (!panel || panel.message.id !== interaction.message.id || panel.channelId !== interaction.channelId) return respond(PANEL_WAIT);
+    if (!actionAllowed(panel.page, action)) return respond('That control is no longer on this page. Try the current controls.');
     const rewardAction = ['championRole', 'duration', 'saveDuration', 'clearChampion', 'championChoose'].includes(action) ||
       action.startsWith('championRemove:');
-    if (rewardAction && !actorCan(interaction, PermissionFlagsBits.ManageRoles)) return whisper('You need Manage Roles to change or remove Champion awards.');
+    if (rewardAction && !actorCan(interaction, PermissionFlagsBits.ManageRoles)) return respond('You need Manage Roles to change or remove Champion awards.');
 
     // Opening a modal must be the immediate interaction response.
     if (action === 'duration' && interaction.isButton()) {
-      if (busy(game.state(guild.id).state)) return whisper('End this Quick Game before changing its reward.');
+      if (busy(game.state(guild.id).state)) return respond('End this Quick Game before changing its reward.');
       return await interaction.showModal(new ModalBuilder().setCustomId(PREFIX + 'saveDuration').setTitle('Champion reward duration').addComponents(
         row(new TextInputBuilder().setCustomId('duration').setLabel('1m–30d (e.g. 24h, 7d, or default)')
           .setStyle(TextInputStyle.Short).setMaxLength(8).setRequired(true))));
     }
     if (action === 'preview' && interaction.isButton()) {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.deferReply();
       try { return await interaction.editReply(message(await game.preview(guild))); }
       catch { return await interaction.editReply(notePayload('Preview unavailable. Check the game channel, announcement role, and reward settings.')); }
     }
@@ -283,8 +299,8 @@ export async function manageGameNight(interaction, client, action = 'open') {
     await interaction.deferUpdate();
     return await serial(state, async () => {
       const cfg = await game.config.settings(guild.id);
-      if (state.panel !== panel || cfg.adminChannelId !== panel.channelId || !canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) return whisper(PANEL_WAIT);
-      if (!actionAllowed(panel.page, action)) return whisper('That control is no longer on this page. Try the current controls.');
+      if (state.panel !== panel || cfg.adminChannelId !== panel.channelId || !canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) return respond(PANEL_WAIT);
+      if (!actionAllowed(panel.page, action)) return respond('That control is no longer on this page. Try the current controls.');
       const done = (note = null) => { panel.note = note; return refresh(game, guild, state, panel); };
       const progress = game.state(guild.id);
 
@@ -309,7 +325,7 @@ export async function manageGameNight(interaction, client, action = 'open') {
           panel.target = null;
           return done('This confirmation expired. Select the intended award again.');
         }
-        if (panel.targetBy !== interaction.user.id) return whisper('Only the admin who selected this award can confirm its removal.');
+        if (panel.targetBy !== interaction.user.id) return respond('Only the admin who selected this award can confirm its removal.');
         const actor = await guild.members.fetch(interaction.user.id);
         const result = await game.champion.removeAward(guild, actor, panel.target);
         panel.page = 'champions';
@@ -371,12 +387,12 @@ export async function manageGameNight(interaction, client, action = 'open') {
         return done(await game.champion.setDuration(guild, await guild.members.fetch(interaction.user.id),
           interaction.fields.getTextInputValue('duration').trim()));
       }
-      return whisper('That Quick Game control is unavailable. Try the current controls.');
+      return respond('That Quick Game control is unavailable. Try the current controls.');
     });
   } catch {
     const payload = notePayload('Could not complete that action. Check Takina’s permissions and try again.');
     if (action === 'open' && interaction.deferred) return interaction.editReply(payload).catch(() => {});
-    return whisper(payload);
+    return respond(payload);
   }
 }
 

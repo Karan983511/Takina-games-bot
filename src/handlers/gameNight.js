@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { quickCard } from '../games/quickGameCards.js';
 import { nightEmbed, nightGameChoices, pickNightRounds, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 import { canHostNight, canPingNight, createQuickGameConfig, discordTime } from '../services/quickGameConfig.js';
@@ -11,6 +11,7 @@ const ANSWER_TIME_MS = QUICK_GAME_ANSWER_SECONDS * 1000;
 const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
 const COUNTDOWN_MS = 60_000;
+const REJECTION_COOLDOWN_MS = 15_000;
 // Worst-case gameplay is under three minutes. A lease also covers two overlapping
 // processes during deployment; orphaned games are deliberately never resumed.
 const LEASE_MS = 5 * 60_000;
@@ -32,6 +33,7 @@ export class GameNight {
     this.last = new Map();
     this.launching = new Set();
     this.watchers = new Map();
+    this.rejectionAt = new Map();
     this.chooseRounds = chooseRounds;
     this.champion = champion;
     this.config = config;
@@ -313,7 +315,7 @@ export class GameNight {
       }
       const roundCard = phase => nightEmbed(game, phase).setAuthor({
         name: `Quick Game · Round ${session.index + 1}/${session.rounds.length}`,
-      }).setFooter({ text: '1 point per correct answer · Speed breaks ties' });
+      }).setFooter({ text: 'One answer per player · Results at timeout · Speed breaks ties' });
       const msg = await session.channel.send({
         embeds: [roundCard(state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
       });
@@ -351,29 +353,31 @@ export class GameNight {
   }
 
   async button(interaction) {
-    const session = this.sessions.get(interaction.guildId);
+    const { guildId } = interaction;
+    const session = this.sessions.get(guildId);
     const round = session?.round;
-    const reply = (content) => interaction.reply({ embeds: [quickCard('🎮 Quick Game', content)], flags: MessageFlags.Ephemeral, allowedMentions: NO_PINGS }).then(() => true, () => false);
+    const ack = () => interaction.deferUpdate().catch(() => {});
+    const reject = content => {
+      const now = this.now();
+      if (!guildId || (this.rejectionAt.get(guildId) ?? -Infinity) + REJECTION_COOLDOWN_MS > now) return ack();
+      this.rejectionAt.set(guildId, now);
+      return interaction.reply({
+        embeds: [quickCard('🎮 Quick Game', content)], allowedMentions: NO_PINGS,
+      }).catch(() => {});
+    };
     const match = interaction.customId.match(/^takina_night_([0-3])$/);
     if (!match || !session || session.channel.id !== interaction.channelId ||
       !round || !round.game.choices || round.msg.id !== interaction.message?.id) {
-      return reply('That Quick Game round has ended.');
+      return reject('That Quick Game round has ended.');
     }
-    if (!round.ready) return reply('Wait until the answers open.');
+    if (!round.ready) return reject('Wait until the answers open.');
     const elapsed = this.now() - round.openedAt;
-    if (elapsed >= ANSWER_TIME_MS || this.now() >= session.leaseEndsAt) return reply('That Quick Game round has ended.');
+    if (elapsed >= ANSWER_TIME_MS || this.now() >= session.leaseEndsAt) return reject('That Quick Game round has ended.');
     const userId = interaction.user.id;
-    if (round.guesses.has(userId)) return reply('You already answered this round.');
-    const guess = { choice: Number(match[1]), elapsed: Math.max(0, elapsed), order: round.guesses.size };
-    round.guesses.set(userId, guess);
-    guess.ack = reply('Answer locked in. Results appear when the timer ends.');
-    if (interaction.editReply) {
-      guess.feedback = correct => guess.ack.then(ack => ack && interaction.editReply({
-        embeds: [quickCard(correct ? '✓ Correct answer' : 'Not quite', `Answer: **${round.game.solution}**`)],
-        allowedMentions: NO_PINGS,
-      })).catch(() => {});
-    }
-    return guess.ack;
+    if (round.guesses.has(userId)) return ack();
+    // Record before awaiting Discord so overlapping clicks cannot change the first answer.
+    round.guesses.set(userId, { choice: Number(match[1]), elapsed: Math.max(0, elapsed), order: round.guesses.size });
+    return ack();
   }
 
   async finishRound(session, round) {
@@ -385,10 +389,8 @@ export class GameNight {
     const last = session.index + 1 === session.rounds.length;
     if (last) session.finishing = true;
     let correctCount = 0;
-    for (const [id, { choice, elapsed, order, feedback }] of round.guesses) {
-      const correct = choice === round.game.correctIndex;
-      void feedback?.(correct);
-      if (correct) {
+    for (const [id, { choice, elapsed, order }] of round.guesses) {
+      if (choice === round.game.correctIndex) {
         session.scores.set(id, (session.scores.get(id) ?? 0) + 1);
         const speed = session.speeds.get(id) ?? { elapsed: 0, entries: 0, first: session.index * 100000 + order };
         speed.elapsed += elapsed;
@@ -400,7 +402,9 @@ export class GameNight {
     await this.disableButtons(round);
     if (this.sessions.get(session.guildId) !== session) return;
     if (this.now() >= session.leaseEndsAt) return this.cancelSession(session, 'This Quick Game ran out of time.');
-    const embed = nightEmbed(round.game, 'done', correctCount);
+    const incorrectCount = round.guesses.size - correctCount;
+    const embed = quickCard(round.game.title,
+      `**${correctCount} correct · ${incorrectCount} incorrect**\nAnswer: **${round.game.solution}**`);
     const top = [...session.scores.values()].reduce((max, points) => Math.max(max, points), 0);
     const leaders = [...session.scores].filter(([, score]) => score === top).map(([id]) => id);
     const winners = leaders.sort((a, b) => {
@@ -463,6 +467,7 @@ export class GameNight {
   clear(guildId) {
     const session = this.sessions.get(guildId);
     this.watchers.delete(guildId);
+    this.rejectionAt.delete(guildId);
     this.last.delete(guildId);
     if (!session) return;
     this.clearTimer(session.timer);

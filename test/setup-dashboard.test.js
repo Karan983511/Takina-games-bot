@@ -78,7 +78,7 @@ test('a regular member cannot post or open the admin dashboard', async () => {
   for (const id of ['takina_dashboard_games', 'takina_dashboard_boosters', 'takina_dashboard_night']) {
     const press = button(id, noPermissions);
     await interactionCreate.execute(press, { commands: { get: () => assert.fail('Unauthorized dispatch') } });
-    assert.equal(press.replies[0].flags, MessageFlags.Ephemeral);
+    assert.equal(press.replies[0].flags, id.endsWith('_night') ? undefined : MessageFlags.Ephemeral);
     assert.match(press.replies[0].content ?? press.replies[0].embeds[0].toJSON().description, /Manage Server/);
   }
 });

@@ -153,11 +153,10 @@ export function pickNightRounds(random = Math.random, gameType = 'random') {
   return shuffle(builders, random).slice(0, 3).map((build) => build(random));
 }
 
-export function nightEmbed(game, state = 'open', correctCount = 0) {
+export function nightEmbed(game, state = 'open') {
   const textByState = {
     reveal: game.reveal,
     open: `${game.prompt}\n\nPick one button below. Everyone has **${QUICK_GAME_ANSWER_SECONDS} seconds**.`,
-    done: `${correctCount ? `${correctCount} correct answer${correctCount === 1 ? '' : 's'}.` : 'Nobody got this one right.'}\nAnswer: **${game.solution}**`,
   };
   return quickCard(game.title, textByState[state]);
 }

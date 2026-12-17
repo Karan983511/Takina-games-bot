@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ChannelType, MessageFlags, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
+import { ChannelType, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { GameNight } from '../src/handlers/gameNight.js';
 import { pickNightRounds } from '../src/games/nightGames.js';
 import { GameScheduler } from '../src/handlers/gameScheduler.js';
@@ -20,17 +20,19 @@ const testRounds = ['Apple', 'Mango', 'Violin'].map((solution, i) => ({
 }));
 function click(round, userId, option = round.game.correctIndex, channelId = 'event') {
   const result = [];
+  let deferred = 0;
   const interaction = {
     customId: `takina_night_${option}`, guildId: 'guild', channelId,
     message: { id: round.msg.id }, user: { id: userId },
     isButton: () => true, isChatInputCommand: () => false,
     reply: async (payload) => {
       const { flags } = payload;
-      assert.equal(flags, MessageFlags.Ephemeral);
+      assert.equal(flags, undefined);
       result.push(cardText(payload));
     },
+    deferUpdate: async () => { deferred++; },
   };
-  return { interaction, result };
+  return { interaction, result, deferred: () => deferred };
 }
 function mockSetup({ rounds = testRounds } = {}) {
   const sent = [];
@@ -88,11 +90,14 @@ test('everyone can answer all three rounds and correct guesses score at timeout 
     const a = click(round, '111'), b = click(round, '222'), bad = click(round, '333', 3);
     await interactionCreate.execute(click(round, '444', i, 'normal').interaction, client);
     await Promise.all([a, b, bad].map(x => interactionCreate.execute(x.interaction, client)));
-    assert.match(a.result[0], /locked/);
-    assert.equal(a.result[0], bad.result[0]);
+    assert.deepEqual(a.result, []);
+    assert.deepEqual(bad.result, []);
+    assert.equal(a.deferred(), 1);
+    assert.equal(bad.deferred(), 1);
     const duplicate = click(round, '333');
     await interactionCreate.execute(duplicate.interaction, client);
-    assert.match(duplicate.result[0], /already answered/);
+    assert.deepEqual(duplicate.result, []);
+    assert.equal(duplicate.deferred(), 1);
     assert.equal(s.scores.get('111') ?? 0, i);
     assert.equal(s.round, round);
     await tick();
@@ -276,7 +281,8 @@ test('Phrase Match opens with a visible clue, four mobile-friendly buttons, and 
   now += 14_999;
   const early = click(round, 'early');
   await interactionCreate.execute(early.interaction, client);
-  assert.match(early.result[0], /locked in/);
+  assert.equal(early.deferred(), 1);
+  assert.deepEqual(early.result, []);
   now++;
   const late = click(round, 'late');
   await interactionCreate.execute(late.interaction, client);
@@ -314,8 +320,10 @@ for (const id of ['emoji', 'odd', 'memory', 'anagram', 'double', 'count', 'alpha
     const right = click(round, 'right'), wrong = click(round, 'wrong', (game.correctIndex + 1) % 4);
     await interactionCreate.execute(wrong.interaction, client);
     await interactionCreate.execute(right.interaction, client);
-    assert.match(right.result[0], /locked in/);
-    assert.match(wrong.result[0], /locked in/);
+    assert.equal(right.deferred(), 1);
+    assert.equal(wrong.deferred(), 1);
+    assert.deepEqual(right.result, []);
+    assert.deepEqual(wrong.result, []);
     assert.deepEqual(awards, []);
     await tick();
     assert.deepEqual(awards, [['right']]);
@@ -345,19 +353,29 @@ test('deleted game channel cancels an announcement without starting or awarding 
   assert.ok(sent.some(p => p.embeds?.[0]?.toJSON().title === 'Quick Game cancelled'));
 });
 
-test('wrong and correct choices get private embed feedback only when the round ends', async () => {
-  const { client, guild, tick } = mockSetup({ rounds: [testRounds[0]] });
+test('correct and incorrect totals are public only after the round closes', async () => {
+  const { client, guild, tick, sent } = mockSetup({ rounds: [testRounds[0]] });
   assert.equal(await client.gameNight.startNow(guild), null);
   const round = client.gameNight.sessions.get(guild.id).round;
   const a = click(round, 'first'), b = click(round, 'second', 3);
-  const feedback = [];
   for (const player of [a, b]) {
-    player.interaction.editReply = async payload => feedback.push(payload);
     await interactionCreate.execute(player.interaction, client);
+    assert.equal(player.deferred(), 1);
+    assert.deepEqual(player.result, []);
   }
-  assert.deepEqual(feedback, []);
-  assert.equal(a.result[0], b.result[0]);
+  assert.doesNotMatch(cardText(sent.at(-1)), /1 correct|1 incorrect/);
   await tick();
-  assert.deepEqual(feedback.map(p => p.embeds[0].toJSON().title), ['✓ Correct answer', 'Not quite']);
-  assert.ok(feedback.every(p => p.content === undefined && p.allowedMentions.parse.length === 0));
+  assert.match(cardText(sent.at(-2)), /1 correct.*1 incorrect/);
+  assert.match(cardText(sent.at(-2)), /Answer: \*\*Apple\*\*/);
+});
+
+test('stale button notices are public but repeated clicks do not spam the channel', async () => {
+  const { client } = mockSetup();
+  const fake = { msg: { id: 'old' }, game: testRounds[0] };
+  const first = click(fake, '111'), second = click(fake, '222');
+  await interactionCreate.execute(first.interaction, client);
+  await interactionCreate.execute(second.interaction, client);
+  assert.match(first.result[0], /has ended/);
+  assert.deepEqual(second.result, []);
+  assert.equal(second.deferred(), 1);
 });

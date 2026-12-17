@@ -37,9 +37,9 @@ The bot saves the exact message ID of each newly posted regular game in MongoDB.
 
 1. Open `.setup` → **Manage Quick Game** and select the admin channel. Then type `.quickgame` in that channel. The panel is restricted to members with **Manage Server**.
 2. In **Settings**, choose the game channel, a game type (or **Random mix** for three scored rounds), and an optional announcement role. For a bot-only alert, leave the role unmentionable and give Takina **Mention @everyone, @here, and All Roles** only in the game channel. Takina only allows the configured role in its announcement.
-3. Preview the announcement without posting or pinging. **Announce** posts it in the game channel and starts a one-time 60-second countdown. **Start now** skips the countdown, or starts immediately without pinging if no countdown exists. **Cancel** ends the pending or active game without awarding a Champion. There is no weekly schedule or time setup.
+3. Preview the announcement in the admin channel without posting to the game channel or pinging anyone. **Announce** posts it in the game channel and starts a one-time 60-second countdown. **Start now** skips the countdown, or starts immediately without pinging if no countdown exists. **Cancel** ends the pending or active game without awarding a Champion. There is no weekly schedule or time setup.
 
-Each round has four answer choices and a 15-second answer window. Players get one private submission per round and score one point per correct answer. Takina breaks ties by fastest correct answers. See **Idle**, **Announced**, **Active**, **Completed**, or **Cancelled** on the admin panel; anyone can use `.quickgame status`. The results appear first, followed by a gold Champion card that pings only the winner.
+Each round has four answer choices and a 15-second answer window. Each player can submit one answer and earns one point for a correct answer. The public results show the answer and correct/incorrect totals once the round closes; clicks do not create individual replies. Takina breaks ties by fastest correct answers. See **Idle**, **Announced**, **Active**, **Completed**, or **Cancelled** on the admin panel; anyone can use `.quickgame status`. The results appear first, followed by a gold Champion card that pings only the winner.
 
 In **Reward**, choose a cosmetic role below Takina with no server or channel permissions, and set its duration (seven days by default). Reward changes require **Manage Roles**. Each winner keeps the role until their own award expires; winning again can extend it. Changing reward settings never shortens existing awards. **Manage Champions** can remove one bot-awarded role after confirmation. No points means no award.
 
@@ -145,7 +145,7 @@ The bot will refuse to start if `DISCORD_TOKEN`, `CLIENT_ID`, or `MONGODB_URI` a
 
 ## ⚙️ Setup Dashboard (`.setup`)
 
-Members with **Manage Server** can type `.setup` (or `.bsetup`) to post a dashboard everyone in the channel can see. It shows games, the Booster Manager, and a database connection indicator. The buttons open private admin controls; the overview never shows database credentials or member data. `/setup` and `/bsetup` still work normally.
+Members with **Manage Server** can type `.setup` (or `.bsetup`) to post a dashboard everyone in the channel can see. It shows games, the Booster Manager, and a database connection indicator. Games and Boosters open private controls. Quick Game controls are visible to everyone who can read the channel, but only authorized admins can use them. The overview never shows database credentials or member data. `/setup` and `/bsetup` still work normally.
 
 ## ⚙️ Games Configuration (`/setup`)
 

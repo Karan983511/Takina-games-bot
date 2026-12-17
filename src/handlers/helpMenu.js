@@ -23,7 +23,7 @@ export function helpPage(page = 'members') {
             '`.setup` or `.bsetup` — Open the setup dashboard',
             '`/setup` — Configure regular games, channels, timing, and rewards',
             '`/bsetup` — Configure booster roles, eligibility, rotation, and logs',
-            '`.quickgame start` — Start three Game Night rounds picked from ten games',
+            '`.quickgame start` — Start three Quick Game rounds picked from ten games',
             '`.quickgame stop` — End the event early',
           ].join('\n'),
         },
@@ -41,9 +41,9 @@ export function helpPage(page = 'members') {
     embed.setDescription('Play games, check your loot, and manage your custom booster role.')
       .addFields(
         {
-          name: '🎮 Game Night and Loot',
+          name: '🎮 Quick Game and Loot',
           value: [
-            '`.quickgame status` — Check the current Game Night score',
+            '`.quickgame status` — Check the current Quick Game score',
             'Everyone can answer each round. Each correct answer earns a point.',
             '`.loot` — View and equip or unequip your unlocked reward roles',
           ].join('\n'),

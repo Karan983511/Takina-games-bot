@@ -50,7 +50,7 @@ test('.setup posts a public, read-only overview without initializing a database 
   assert.equal(result.flags, undefined);
   assert.deepEqual(result.allowedMentions, { parse: [] });
   const { fields } = result.embeds[0].toJSON();
-  assert.deepEqual(fields.map(({ name }) => name), ['Games', 'Booster Manager', 'Game Night', 'Database']);
+  assert.deepEqual(fields.map(({ name }) => name), ['Games', 'Booster Manager', 'Quick Game', 'Database']);
   assert.equal(fields[3].value, 'Not connected');
   assert.match(fields[0].value, /8 enabled/);
   assert.deepEqual(result.components[0].toJSON().components.map((b) => b.custom_id), [
@@ -109,7 +109,7 @@ test('a permitted booster button opens the real /bsetup menu privately', async (
   assert.match(press.replies[1].embeds[0].toJSON().title, /Booster System/);
 });
 
-test('Manage Game Night opens private controls without enabling or pinging anything', async () => {
+test('Manage Quick Game opens private controls without enabling or pinging anything', async () => {
   const press = button('takina_dashboard_night', manageServer);
   const gameNight = {
     weekly: { settings: async () => ({}), save: async () => assert.fail('opening must not save') },
@@ -118,7 +118,7 @@ test('Manage Game Night opens private controls without enabling or pinging anyth
   await interactionCreate.execute(press, { gameNight });
   assert.equal(press.replies[0].flags, MessageFlags.Ephemeral);
   const panel = press.replies[1];
-  assert.equal(panel.embeds[0].toJSON().title, 'Manage Game Night');
+  assert.equal(panel.embeds[0].toJSON().title, 'Manage Quick Game');
   assert.deepEqual(panel.allowedMentions, { parse: [] });
   assert.equal(panel.components.length, 5);
   panel.components.forEach(row => assert.ok(row.toJSON().components.length));

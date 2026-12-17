@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-// Separate from settings, rewards, Game Night, and any historical cleanup data.
+// Separate from settings, rewards, Quick Game, and any historical cleanup data.
 const schema = new mongoose.Schema({
   _id: String, // one document per guild
   channelId: { type: String, required: true },

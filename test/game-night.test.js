@@ -123,7 +123,7 @@ test('a timed-out round scores nothing and advances separately from auto-games',
   assert.equal(client.scheduler.active.size, 0);
 });
 
-test('regular scheduling retries when the only eligible channel is hosting Game Night', async () => {
+test('regular scheduling retries when the only eligible channel is hosting Quick Game', async () => {
   const { client, msg, guild } = mockSetup();
   await messageCreate.execute(msg('.quickgame start'), client);
   client.guilds = { cache: new Map([[guild.id, guild]]) };
@@ -157,7 +157,7 @@ test('no points means no champion award', async () => {
   const { client, msg, tick, awards, sent } = mockSetup();
   await messageCreate.execute(msg('.quickgame start'), client);
   for (let i = 0; i < 5; i++) await tick();
-  assert.match(sent.at(-1).content, /No winner tonight/);
+  assert.match(sent.at(-1).content, /No winner this session/);
   assert.deepEqual(awards, []);
 });
 
@@ -167,7 +167,7 @@ test('the duration command routes through messageCreate to the Champion service'
   assert.equal(sent.at(-1).content, 'Duration: 7d');
   await messageCreate.execute(msg('.quickgame start'), client);
   await messageCreate.execute(msg('.quickgame duration 24h'), client);
-  assert.match(sent.at(-1).content, /End the current Game Night/);
+  assert.match(sent.at(-1).content, /End the current Quick Game/);
 });
 
 test('only the configured notification role is pinged by a scheduled start', async () => {
@@ -186,4 +186,12 @@ test('the renamed command does not accept the old .gamenight prefix', async () =
   assert.equal(client.gameNight.hasSession('guild'), false);
   await messageCreate.execute(msg('.quickgame start'), client);
   assert.equal(client.gameNight.hasSession('guild'), true);
+});
+
+test('bare .quickgame and the start announcement use the Quick Game label', async () => {
+  const { client, msg, sent } = mockSetup();
+  await messageCreate.execute(msg('.quickgame'), client);
+  assert.match(sent[0].content, /^Quick Game: `\.quickgame start`/);
+  await messageCreate.execute(msg('.quickgame start'), client);
+  assert.match(sent[1].content, /\*\*Quick Game is on!\*\*/);
 });

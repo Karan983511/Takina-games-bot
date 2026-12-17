@@ -49,30 +49,30 @@ export class GameNight {
     const current = this.sessions.get(guildId);
 
     if (action === 'status') {
-      await say(!current ? 'No Game Night is running.' :
-        current.channel.id !== message.channel.id ? 'A Game Night is already running in another channel.' :
-        `Game Night · Round ${current.index + 1}/${current.rounds.length}\n${this.scoreboard(current)}`);
+      await say(!current ? 'No Quick Game is running.' :
+        current.channel.id !== message.channel.id ? 'A Quick Game session is already running in another channel.' :
+        `Quick Game · Round ${current.index + 1}/${current.rounds.length}\n${this.scoreboard(current)}`);
     } else if (action === 'role' || action === 'duration') {
-      if (current) await say('End the current Game Night before changing its reward role.');
+      if (current) await say('End the current Quick Game before changing its reward role.');
       else {
         try {
           const method = action === 'role' ? 'configure' : 'setDuration';
           await say(await this.champion[method](message.guild, message.member, match[2]?.trim() ?? ''));
         }
-        catch { await say('Could not save the Game Night reward settings.'); }
+        catch { await say('Could not save the Quick Game reward settings.'); }
       }
     } else if (!action) {
-      await say('Game Night: `.quickgame start` starts three scored rounds here. Use `.quickgame status` for the score or `.quickgame stop` to end early. Start and stop require Manage Server.');
+      await say('Quick Game: `.quickgame start` starts three scored rounds here. Use `.quickgame status` for the score or `.quickgame stop` to end early. Start and stop require Manage Server.');
     } else if (!isAdmin(message.member)) {
-      await say('You need Manage Server to start or stop Game Night.');
+      await say('You need Manage Server to start or stop Quick Game.');
     } else if (action === 'stop') {
-      if (!current) await say('No Game Night is running.');
+      if (!current) await say('No Quick Game is running.');
       else if (current.channel.id !== message.channel.id) await say('Run `.quickgame stop` in the channel where it started.');
       else if (current.finishing) await say('This event is already posting its final result.');
       else {
         this.clear(guildId);
         await this.disableButtons(current.round);
-        await say(`Game Night stopped.\n${this.scoreboard(current)}`);
+        await say(`Quick Game stopped.\n${this.scoreboard(current)}`);
       }
     } else {
       const config = await this.weekly.settings(guildId).catch(() => ({}));
@@ -84,8 +84,8 @@ export class GameNight {
 
   async startNight(guild, channel, config = {}) {
     const guildId = guild.id;
-    if (this.hasSession(guildId)) return 'A Game Night is already running. Use `.quickgame status` there.';
-    if (channel.type !== ChannelType.GuildText) return 'Start Game Night in a server text channel.';
+    if (this.hasSession(guildId)) return 'A Quick Game session is already running. Use `.quickgame status` there.';
+    if (channel.type !== ChannelType.GuildText) return 'Start Quick Game in a server text channel.';
     if (this.client.scheduler.isChannelBusy(guildId, channel.id)) {
       return 'A regular Takina game is still running here. Wait for it to finish, or use a different channel.';
     }
@@ -107,7 +107,7 @@ export class GameNight {
         new ButtonBuilder().setCustomId(BUTTON_PREFIX + index).setLabel(choice).setStyle(ButtonStyle.Secondary)
       ))] : [];
       const announce = session.index === 0 ? session.config.pingRoleId : null;
-      const copy = session.index === 0 ? '**Game Night is on!** Everyone can answer every round. Each correct answer earns a point.\n' +
+      const copy = session.index === 0 ? '**Quick Game is on!** Everyone can answer every round. Each correct answer earns a point.\n' +
         'Fastest correct answers break score ties.\n' : '';
       const msg = await session.channel.send({
         content: (announce ? `<@&${announce}> ` : '') + copy + `**Round ${session.index + 1}/${session.rounds.length}**`,
@@ -140,7 +140,7 @@ export class GameNight {
       if (this.sessions.get(session.guildId) === session) {
         this.clear(session.guildId);
         await session.channel.send({
-          content: 'Game Night stopped because I couldn’t post a round. Check my Send Messages and Embed Links permissions.',
+          content: 'Quick Game stopped because I couldn’t post a round. Check my Send Messages and Embed Links permissions.',
           allowedMentions: NO_PINGS,
         }).catch(() => {});
       }
@@ -154,7 +154,7 @@ export class GameNight {
     const match = interaction.customId.match(/^takina_night_([0-3])$/);
     if (!match || !session || session.channel.id !== interaction.channelId ||
       !round || !round.game.choices || round.msg.id !== interaction.message?.id) {
-      return reply('That Game Night round has ended.');
+      return reply('That Quick Game round has ended.');
     }
     if (!round.ready) return reply('Wait until the answers open.');
     const userId = interaction.user.id;
@@ -193,8 +193,8 @@ export class GameNight {
       const right = session.speeds.get(b);
       return left.elapsed - right.elapsed || left.entries - right.entries || left.first - right.first;
     }).slice(0, 1);
-    const result = !winners.length ? 'No winner tonight.' :
-      `🏆 Congratulations, <@${winners[0]}>! You’re the Game Night Champion.${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`;
+    const result = !winners.length ? 'No winner this session.' :
+      `🏆 Congratulations, <@${winners[0]}>! You’re the Quick Game Champion.${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`;
     let award = '';
     if (last && winners.length) {
       session.finishing = true;
@@ -203,7 +203,7 @@ export class GameNight {
       if (this.sessions.get(session.guildId) !== session) return;
     }
     await session.channel.send({
-      content: last ? `**Game Night finished**\n${result}\n${this.scoreboard(session)}${award ? `\n${award}` : ''}` :
+      content: last ? `**Quick Game finished**\n${result}\n${this.scoreboard(session)}${award ? `\n${award}` : ''}` :
         `Next round in ${NEXT_ROUND_MS / 1000} seconds.\n${this.scoreboard(session)}`,
       embeds: [embed], allowedMentions: NO_PINGS,
     }).catch(() => {});

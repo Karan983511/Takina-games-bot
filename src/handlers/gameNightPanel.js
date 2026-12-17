@@ -17,11 +17,11 @@ const field = (key, label, preset, limit) => {
 export function nightPanel(config, reward, note) {
   const status = config.enabled ? 'On' : 'Off';
   const schedule = config.weekday ? `${config.weekday} at ${config.time} (${config.timeZone})` : 'Not set';
-  const embed = new EmbedBuilder().setTitle('Manage Game Night').setColor(0xF5B942)
-    .setDescription('Weekly Game Night is separate from the regular games and Booster Manager.')
+  const embed = new EmbedBuilder().setTitle('Manage Quick Game').setColor(0xF5B942)
+    .setDescription('Weekly Quick Game is separate from the regular games and Booster Manager.')
     .addFields(
       { name: 'Weekly start', value: `${status} · ${schedule}`, inline: true },
-      { name: 'Game Night channel', value: config.channelId ? `<#${config.channelId}>` : 'Not set', inline: true },
+      { name: 'Quick Game channel', value: config.channelId ? `<#${config.channelId}>` : 'Not set', inline: true },
       { name: 'Ping role', value: config.pingRoleId ? `<@&${config.pingRoleId}>` : 'None', inline: true },
       { name: 'Champion role', value: reward.roleId ? `<@&${reward.roleId}>` : 'None', inline: true },
       { name: 'Winner rule', value: 'One winner · fastest correct answers break score ties', inline: true },
@@ -42,7 +42,7 @@ export function nightPanel(config, reward, note) {
 export async function manageGameNight(interaction, client, action = 'open') {
   const whisper = content => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   if (!interaction.guild || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-    return whisper('You need Manage Server to open or change Game Night controls.');
+    return whisper('You need Manage Server to open or change Quick Game controls.');
   }
   const guild = interaction.guild;
   const game = client.gameNight;
@@ -58,7 +58,7 @@ export async function manageGameNight(interaction, client, action = 'open') {
     if (action === 'open') return interaction.editReply(await view());
     if (fields && interaction.isButton()) {
       const modal = new ModalBuilder().setCustomId(id(action === 'schedule' ? 'saveSchedule' : 'saveDuration'))
-        .setTitle(action === 'schedule' ? 'Weekly Game Night' : 'Champion role duration');
+        .setTitle(action === 'schedule' ? 'Weekly Quick Game' : 'Champion role duration');
       if (action === 'schedule') {
         modal.addComponents(field('day', 'Day (e.g. Saturday)', cfg.weekday, 12),
           field('time', 'Local time (24-hour HH:MM)', cfg.time, 5),
@@ -67,7 +67,7 @@ export async function manageGameNight(interaction, client, action = 'open') {
       return interaction.showModal(modal);
     }
     const done = async msg => interaction.editReply(await view(msg));
-    if (championActions.includes(action) && game.hasSession(guild.id)) return done('End the current Game Night before changing the reward.');
+    if (championActions.includes(action) && game.hasSession(guild.id)) return done('End the current Quick Game before changing the reward.');
     if (action === 'saveSchedule' && interaction.isModalSubmit()) {
       const read = key => interaction.fields.getTextInputValue(key);
       const weekly = parseWeekly(read('day'), read('time'), read('tz'));
@@ -117,9 +117,9 @@ export async function manageGameNight(interaction, client, action = 'open') {
     if (action === 'saveDuration' && interaction.isModalSubmit()) {
       return done(await game.champion.setDuration(guild, actor, interaction.fields.getTextInputValue('duration').trim()));
     }
-    return done('Unknown Game Night action.');
+    return done('Unknown Quick Game action.');
   } catch {
-    const message = 'Could not open or save Game Night settings. Try again.';
+    const message = 'Could not open or save Quick Game settings. Try again.';
     return interaction.deferred ? interaction.editReply({ content: message }).catch(() => {}) : whisper(message).catch(() => {});
   }
 }

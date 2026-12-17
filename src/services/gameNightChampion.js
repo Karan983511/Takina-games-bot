@@ -26,7 +26,7 @@ function usableRole(guild, role) {
 
 const units = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 const formatDuration = (ms) => {
-  if (!ms) return 'until the next Game Night has a winner';
+  if (!ms) return 'until the next Quick Game has a winner';
   const unit = ['d', 'h', 'm'].find(key => ms % units[key] === 0) ?? 'm';
   return `${ms / units[unit]}${unit}`;
 };
@@ -69,7 +69,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
           // Don't touch a role that no longer matches the cosmetic-only rules.
           if (!usableRole(guild, role)) continue;
           const member = await getMember(guild, lease.userId);
-          if (member?.roles.cache.has(role.id)) await member.roles.remove(role, 'Game Night Champion award expired');
+          if (member?.roles.cache.has(role.id)) await member.roles.remove(role, 'Quick Game Champion award expired');
         }
         await model.updateOne({ guildId: guild.id }, { $pull: {
           timedAwards: { roleId: lease.roleId, userId: lease.userId, expiresAt: lease.expiresAt },
@@ -99,7 +99,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
 
   async function configure(guild, actor, input) {
     if (!actor?.permissions?.has(PermissionFlagsBits.ManageRoles)) {
-      return 'You need Manage Roles to choose the Game Night reward.';
+      return 'You need Manage Roles to choose the Quick Game reward.';
     }
     if (input.toLowerCase() === 'off') {
       await model.updateOne({ guildId: guild.id }, { $set: { roleId: null, championIds: [], championId: null } });
@@ -118,7 +118,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     if (current?.roleId !== id) {
       await model.updateOne({ guildId: guild.id }, { $set: { roleId: id, championId: null, championIds: [] } }, { upsert: true });
     }
-    return `Game Night reward set to <@&${id}>. The next Game Night winner gets it automatically.`;
+    return `Quick Game reward set to <@&${id}>. The next Quick Game winner gets it automatically.`;
   }
 
   async function award(guild, winnerIds, { exclusive = false } = {}) {
@@ -146,7 +146,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
         const members = await guild.members.fetch();
         for (const member of members.values()) {
           if (member.roles.cache.has(role.id) && !eligible.has(member.id) && !previousIds.has(member.id) && !leases.has(`${role.id}:${member.id}`)) {
-            return 'Champion role wasn’t transferred: a member holds it outside Game Night. Remove the manual assignment or choose a dedicated role.';
+            return 'Champion role wasn’t transferred: a member holds it outside Quick Game. Remove the manual assignment or choose a dedicated role.';
           }
         }
       }
@@ -160,7 +160,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
         if (eligible.has(id)) continue;
         const previous = await fetchMember(id);
         if (previous?.roles.cache.has(role.id)) {
-          await previous.roles.remove(role, 'Game Night champions changed');
+          await previous.roles.remove(role, 'Quick Game champions changed');
           removed.push(previous);
         }
         if (exclusive) leases.delete(`${role.id}:${id}`);
@@ -175,7 +175,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
         // Never start a timer for a member whose role was manually assigned.
         if (hasRole && !previousIds.has(id) && !leases.has(key)) continue;
         if (!hasRole) {
-          await member.roles.add(role, 'Game Night champion');
+          await member.roles.add(role, 'Quick Game champion');
           added.push(member);
         }
         if (duration) {
@@ -198,10 +198,10 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
       return `Champion role: <@&${role.id}>.${eligible.size < new Set(winnerIds).size ? ' Winners who left the server could not receive it.' : ''}`;
     } catch {
       for (const member of removed.reverse()) {
-        await member.roles.add(role, 'Restore previous Game Night Champion').catch(() => {});
+        await member.roles.add(role, 'Restore previous Quick Game Champion').catch(() => {});
       }
       for (const member of added.reverse()) {
-        await member.roles.remove(role, 'Undo incomplete Game Night award').catch(() => {});
+        await member.roles.remove(role, 'Undo incomplete Quick Game award').catch(() => {});
       }
       return 'The score is final, but the Champion role transfer may not have completed. Check the role before assigning it manually.';
     }

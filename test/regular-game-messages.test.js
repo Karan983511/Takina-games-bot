@@ -80,8 +80,8 @@ test('after loading fresh memory, restart checks only the latest regular post an
   await f.post(original,f.a);
   assert.equal(f.refs.get(f.guild.id).messageId, '2');
 
-  // A separate send by Takina, such as a Game Night post, must not be inferred from the channel's last message.
-  await f.a.send({ content: 'Game Night round' });
+  // A separate send by Takina, such as a Quick Game post, must not be inferred from the channel's last message.
+  await f.a.send({ content: 'Quick Game round' });
   const restarted = f.boot();
   await f.post(restarted,f.b);
   assert.deepEqual(f.events,['send:a:1','send:a:2','send:a:3','fetch:a:2','delete:a:2','send:b:4']);

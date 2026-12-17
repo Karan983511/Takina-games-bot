@@ -97,7 +97,7 @@ test('duration settings accept 24h and 7d and require Manage Roles', async () =>
   assert.match(await service.setDuration(guild, actor, '24h'), /1d/);
   assert.equal(roleHolder.value.durationMs, 86_400_000);
   assert.match(await service.setDuration(guild, actor, '7d'), /7d/);
-  assert.match(await service.setDuration(guild, actor, 'next'), /next Game Night/);
+  assert.match(await service.setDuration(guild, actor, 'next'), /next Quick Game/);
 });
 
 test('timed winners keep individual expiry dates across nights and restart, including with awards off', async () => {

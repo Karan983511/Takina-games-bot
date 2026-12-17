@@ -9,7 +9,7 @@ import { isAdmin } from '../booster/utils/validators.js';
 const BUTTONS = new Map([
   ['takina_dashboard_games', { command: 'setup', label: 'Manage games' }],
   ['takina_dashboard_boosters', { command: 'bsetup', label: 'Manage boosters' }],
-  ['takina_dashboard_night', { command: 'night', label: 'Manage Game Night' }],
+  ['takina_dashboard_night', { command: 'night', label: 'Manage Quick Game' }],
 ]);
 
 export function isSetupDashboardCommand(content) {
@@ -28,7 +28,7 @@ export async function postSetupDashboard(message, client) {
     .addFields(
       { name: 'Games', value: `Auto-games: ${games.enabled ? 'on' : 'off'} · ${games.enabledCount} enabled`, inline: true },
       { name: 'Booster Manager', value: 'Custom roles, sharing, rotation, and retention.', inline: true },
-      { name: 'Game Night', value: 'Weekly starts, ping role, and Champion awards.', inline: true },
+      { name: 'Quick Game', value: 'Weekly starts, ping role, and Champion awards.', inline: true },
       { name: 'Database', value: database, inline: true },
     )
     .setFooter({ text: 'Status at the time this menu was posted' });

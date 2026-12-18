@@ -34,7 +34,7 @@ function click(round, userId, option = round.game.correctIndex, channelId = 'eve
   };
   return { interaction, result, deferred: () => deferred };
 }
-function mockSetup({ rounds = testRounds, freshQuestions } = {}) {
+function mockSetup({ rounds = testRounds, freshQuestions, now = () => 1_770_000_000_000 } = {}) {
   const sent = [];
   const posted = [];
   const awards = [];
@@ -64,7 +64,7 @@ function mockSetup({ rounds = testRounds, freshQuestions } = {}) {
     clearTimer: (id) => timers.delete(id),
     chooseRounds: rounds ? () => rounds : undefined,
     freshQuestions,
-    now: () => 1_770_000_000_000,
+    now,
     config: {
       settings: async () => config,
       claim: async (_id, token) => { if (lease) return false; lease = token; return true; },
@@ -217,7 +217,7 @@ test('announcing posts one role ping, then starts after exactly 60 seconds witho
   assert.equal(await game.announce(guild), null);
   assert.equal(game.state(guild.id).state, 'Announced');
   assert.equal(game.isChannelActive(guild.id, 'event'), true);
-  assert.deepEqual(delays, [60_000]);
+  assert.deepEqual(delays, [60_000, 5_000]);
   assert.equal(sent[0].content, '<@&notify>');
   assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ['notify'] });
   assert.ok(JSON.stringify(sent[0].embeds[0].toJSON()).includes(':R>'));
@@ -225,6 +225,41 @@ test('announcing posts one role ping, then starts after exactly 60 seconds witho
   assert.equal(game.state(guild.id).state, 'Active');
   assert.equal(sent.filter(p => p.content).length, 1);
   assert.match(cardText(sent.at(-1)), /Round 1/);
+});
+
+test('the same announcement counts down without extra pings and stops refreshing on cancel', async () => {
+  let now = 1_770_000_000_000;
+  const { client, guild, sent, posted, timers, config } = mockSetup({ now: () => now });
+  config.pingRoleId = 'notify';
+  guild.roles.cache.set('notify', { id: 'notify', mentionable: true });
+  const game = client.gameNight;
+  const preview = (await game.preview(guild)).toJSON();
+  assert.equal(preview.fields.find(f => f.name === 'Countdown').value, '60 seconds');
+  assert.equal(await game.announce(guild), null);
+  const announce = posted[0];
+  assert.match(announce.payload.embeds[0].toJSON().fields.at(-1).value, /60s left/);
+  assert.doesNotMatch(announce.payload.embeds[0].toJSON().description, /<#event>/);
+  const session = game.sessions.get(guild.id);
+  const tickCountdown = async () => {
+    const id = session.countdownRefresh;
+    const fire = timers.get(id);
+    timers.delete(id);
+    await fire();
+  };
+  now += 5_000;
+  await tickCountdown();
+  assert.match(cardText(announce.payload), /55s left/);
+  now += 5_000;
+  await tickCountdown();
+  assert.match(cardText(announce.payload), /50s left/);
+  assert.equal(posted.length, 1);
+  assert.equal(sent.filter(payload => payload.content).length, 1);
+  assert.deepEqual(announce.payload.allowedMentions, { parse: [] });
+  const staleTick = timers.get(session.countdownRefresh);
+  assert.equal(await game.cancel(guild), null);
+  assert.equal(timers.size, 0);
+  await staleTick();
+  assert.match(cardText(announce.payload), /Quick Game cancelled/);
 });
 
 test('skipping a countdown starts just once; cancelling a countdown releases the channel', async () => {
@@ -477,7 +512,7 @@ test('casual starts are limited to the game channel and cannot skip a Champion c
   assert.equal(await client.gameNight.announce(guild), null);
   assert.match(await client.gameNight.startCasual(guild, 'event'), /already|progress/i);
   assert.equal(client.gameNight.state(guild.id).state, 'Announced');
-  assert.equal(timers.size, 1);
+  assert.equal(timers.size, 2);
 });
 
 test('only Manage Server can announce a Champion event from another channel; it starts after 60 seconds', async () => {
@@ -493,7 +528,7 @@ test('only Manage Server can announce a Champion event from another channel; it 
   assert.equal(game.channel.id, 'event');
   assert.equal(game.phase, 'Announced');
   assert.equal(game.round, null);
-  assert.deepEqual(delays, [60_000]);
+  assert.deepEqual(delays, [60_000, 5_000]);
   assert.equal(sent[1].content, '<@&ping>');
   assert.deepEqual(sent[1].allowedMentions, { parse: [], roles: ['ping'] });
   assert.equal(sent[1].channel, 'event');

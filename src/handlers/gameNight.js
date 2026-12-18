@@ -12,6 +12,7 @@ const ANSWER_TIME_MS = QUICK_GAME_ANSWER_SECONDS * 1000;
 const NEXT_ROUND_MS = 12_000;
 const FLASH_MS = 5_000;
 const COUNTDOWN_MS = 60_000;
+const COUNTDOWN_REFRESH_MS = 5_000;
 const PRACTICE_COOLDOWN_MS = 2 * 60_000;
 // Five rounds plus the countdown fit within this lease, with room for I/O.
 // It prevents overlap during deployment; orphaned games are never resumed.
@@ -202,12 +203,13 @@ export class GameNight {
 
   announcement(plan, startsAt, preview = false) {
     const { gameType, reward } = plan;
+    const seconds = Math.max(0, Math.ceil((startsAt - this.now()) / 1000));
     const card = quickCard(preview ? '🔎 Quick Game announcement preview' : '🎮 Quick Game is starting',
-      `Get ready in <#${plan.channel.id}>. Pick one answer per round; speed breaks ties.`)
+      'Pick one answer per round. If scores are tied, the faster player wins.')
       .addFields(
         { name: 'Game', value: gameTitle(gameType), inline: true },
         { name: 'Reward', value: reward?.roleId ? `<@&${reward.roleId}>${reward.durationText ? ` for ${reward.durationText}` : ''}` : 'No role reward', inline: true },
-        { name: 'Starts', value: discordTime(startsAt), inline: true },
+        { name: 'Countdown', value: preview ? '60 seconds' : `**${seconds}s left** · Starts ${discordTime(startsAt)}`, inline: true },
       );
     card.setFooter({ text: preview ? 'Only a preview • No announcement or ping sent' : 'Starts automatically' });
     return card;
@@ -274,6 +276,7 @@ export class GameNight {
       if (this.sessions.get(guildId) !== session) return 'This Quick Game was cancelled.';
       session.timer = this.setTimer(() => this.activate(session).catch(() =>
         this.cancelSession(session, 'I couldn’t start the announced game.')), Math.max(0, session.startsAt - this.now()));
+      this.refreshCountdown(session, plan);
       this.notifyPanel(guildId);
       return null;
     } catch {
@@ -298,6 +301,7 @@ export class GameNight {
     }
     // Set phase before awaiting any network requests so a click and timer cannot both start it.
     session.phase = 'Active';
+    this.clearCountdownRefresh(session);
     session.startsAt = null;
     this.notifyPanel(session.guildId);
     const channel = await this.getChannel(session.guild, session.channel.id);
@@ -320,13 +324,41 @@ export class GameNight {
     return { nonce: phase + session.token.replaceAll('-', '').slice(0, 24), enforceNonce: true };
   }
 
-  async editAnnouncement(session, title, description) {
-    if (!session.announcement?.edit) return;
-    // Leave the original notification as history, but do not mention its role again.
+  clearCountdownRefresh(session) {
+    if (session.countdownRefresh != null) this.clearTimer(session.countdownRefresh);
+    session.countdownRefresh = null;
+  }
+
+  refreshCountdown(session, plan) {
+    const pending = () => this.sessions.get(session.guildId) === session &&
+      session.phase === 'Announced' && session.startsAt > this.now();
+    if (!session.announcement?.edit || !pending() ||
+        session.startsAt - this.now() <= COUNTDOWN_REFRESH_MS) return;
+    session.countdownRefresh = this.setTimer(async () => {
+      session.countdownRefresh = null;
+      if (!pending()) return;
+      // The final started/cancelled card always overwrites any in-flight tick.
+      const edited = await this.queueAnnouncementEdit(session, () =>
+        pending() ? this.announcement(plan, session.startsAt) : null);
+      if (edited) this.refreshCountdown(session, plan);
+    }, COUNTDOWN_REFRESH_MS);
+  }
+
+  queueAnnouncementEdit(session, buildCard) {
+    if (!session.announcement?.edit) return Promise.resolve(false);
     session.announcementEdits = (session.announcementEdits ?? Promise.resolve())
-      .then(() => session.announcement.edit({ embeds: [quickCard(title, description)], allowedMentions: NO_PINGS }))
-      .catch(() => {});
-    await session.announcementEdits;
+      .then(async () => {
+        const card = buildCard();
+        if (!card) return false;
+        await session.announcement.edit({ embeds: [card], allowedMentions: NO_PINGS });
+        return true;
+      })
+      .catch(() => false);
+    return session.announcementEdits;
+  }
+
+  editAnnouncement(session, title, description) {
+    return this.queueAnnouncementEdit(session, () => quickCard(title, description));
   }
 
   async release(guildId, token) {
@@ -341,6 +373,7 @@ export class GameNight {
   async terminate(session, phase) {
     if (this.sessions.get(session.guildId) !== session) return false;
     this.clearTimer(session.timer);
+    this.clearCountdownRefresh(session);
     this.sessions.delete(session.guildId);
     this.last.set(session.guildId, {
       state: phase, channelId: session.channel.id, gameType: session.gameType, practice: session.practice,

@@ -3,9 +3,10 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } fro
 import { quickCard } from '../games/quickGameCards.js';
 import { nightEmbed, nightGameChoices, createQuickGamePicker, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
 import { canHostNight, canPingNight, createQuickGameConfig, discordTime } from '../services/quickGameConfig.js';
-import { createChampionService, championSummary } from '../services/gameNightChampion.js';
+import { createChampionService, championSummary, canAwardChampion } from '../services/gameNightChampion.js';
 import { createQuickGameFreshQuestions } from '../services/quickGameFreshQuestions.js';
-import { openQuickGamePanel } from './gameNightPanel.js';
+import { clearQuickGamePanels, openQuickGamePanel } from './gameNightPanel.js';
+import { clearQuickGamePlayMenu } from './quickGamePlayMenu.js';
 
 const COMMAND = /^\.quickgame(?:\s+(.+))?$/i;
 const ANSWER_TIME_MS = QUICK_GAME_ANSWER_SECONDS * 1000;
@@ -20,6 +21,16 @@ const LEASE_MS = 5 * 60_000;
 const BUTTON_PREFIX = 'takina_night_';
 const NO_PINGS = { parse: [] };
 const gameTitle = type => nightGameChoices.find(game => game.id === type)?.title ?? 'Random mix';
+
+// Rank before clipping the display so the winner always appears first, even in a large tie.
+function rankedScores(session) {
+  return [...session.scores].sort(([a, pointsA], [b, pointsB]) => {
+    if (pointsA !== pointsB) return pointsB - pointsA;
+    const left = session.speeds.get(a);
+    const right = session.speeds.get(b);
+    return left.elapsed - right.elapsed || left.entries - right.entries || left.first - right.first;
+  });
+}
 
 function publicSource(value) {
   if (typeof value !== 'string' || value.length > 500) return '';
@@ -42,7 +53,7 @@ export class GameNight {
     this.clearTimer = clearTimer;
     this.sessions = new Map();
     this.last = new Map();
-    this.launching = new Set();
+    this.launching = new Map();
     this.watchers = new Map();
     this.practiceUntil = new Map();
     this.chooseRounds = chooseRounds;
@@ -69,9 +80,10 @@ export class GameNight {
     const session = this.sessions.get(guildId);
     if (!session) return this.last.get(guildId) ?? { state: 'Idle' };
     const { phase, channel, startsAt, gameType, index, rounds, finishing, practice } = session;
+    const sessionId = session.token;
     return phase === 'Announced'
-      ? { state: phase, channelId: channel.id, startsAt, gameType }
-      : { state: phase, channelId: channel.id, gameType, round: index + 1, total: rounds.length, practice,
+      ? { state: phase, sessionId, channelId: channel.id, startsAt, gameType }
+      : { state: phase, sessionId, channelId: channel.id, gameType, round: index + 1, total: rounds.length, practice,
           scores: this.scoreboard(session, '\n'), finishing: Boolean(finishing) };
   }
 
@@ -198,6 +210,9 @@ export class GameNight {
       return { error: 'Takina cannot ping the selected role here. Pick another announcement role or clear it.' };
     }
     const reward = practice ? {} : await this.champion.settings(guild.id);
+    if (reward.roleId && !canAwardChampion(guild, await this.getRole(guild, reward.roleId))) {
+      return { error: 'I can’t verify the Champion role. Check its permissions and position, select another role, or turn off new awards.' };
+    }
     return { channel, role, reward, gameType: practice ? 'random' : cfg.gameType || 'random' };
   }
 
@@ -229,7 +244,8 @@ export class GameNight {
   async launch(guild, countdown, { practice = false, originChannelId } = {}) {
     const guildId = guild.id;
     if (this.launching.has(guildId)) return 'Quick Game is processing another action. Try again in a moment.';
-    this.launching.add(guildId);
+    const token = randomUUID();
+    this.launching.set(guildId, token);
     let session;
     try {
       const running = this.sessions.get(guildId);
@@ -238,6 +254,7 @@ export class GameNight {
         return 'A Quick Game is already announced or active in this server.';
       }
       const plan = await this.plan(guild, countdown, { practice, originChannelId });
+      if (this.launching.get(guildId) !== token) return 'This Quick Game was cancelled.';
       if (plan.error) return plan.error;
       const { channel, role, gameType } = plan;
       if (practice && (this.practiceUntil.get(guildId) ?? 0) > this.now()) {
@@ -245,11 +262,14 @@ export class GameNight {
       }
       const rounds = this.chooseRounds(Math.random, gameType, guildId);
       if (!rounds?.length) return 'No rounds are available for that game type.';
-      const token = randomUUID();
       const leaseEndsAt = this.now() + LEASE_MS;
       if (!await this.config.claim(guildId, token, leaseEndsAt)) {
         return practice ? 'Quick Game isn’t ready just yet. Try again in a moment.' :
           'Another Quick Game was just launched, or this bot recently restarted during one. Try again in a few minutes.';
+      }
+      if (this.launching.get(guildId) !== token || this.now() >= leaseEndsAt) {
+        await this.release(guildId, token);
+        return 'This Quick Game was cancelled.';
       }
       if (this.client.scheduler?.isChannelBusy(guildId, channel.id)) {
         await this.release(guildId, token);
@@ -261,8 +281,7 @@ export class GameNight {
         round: null, timer: null,
       };
       this.sessions.set(guildId, session);
-      if (practice) this.practiceUntil.set(guildId, this.now() + PRACTICE_COOLDOWN_MS);
-      else if (rounds.some(round => round.id === 'riddle')) this.warmFreshQuestions();
+      if (!practice && rounds.some(round => round.id === 'riddle')) this.warmFreshQuestions();
       if (!countdown) {
         this.notifyPanel(guildId);
         return await this.openRound(session);
@@ -287,7 +306,7 @@ export class GameNight {
       return practice ? 'Couldn’t start this game. Try again in a moment.' :
         'I couldn’t start Quick Game. Check the configuration and my channel permissions.';
     } finally {
-      this.launching.delete(guildId);
+      if (this.launching.get(guildId) === token) this.launching.delete(guildId);
     }
   }
 
@@ -315,8 +334,8 @@ export class GameNight {
       return 'This Quick Game cannot start in that channel right now.';
     }
     session.channel = channel;
-    await this.editAnnouncement(session, '🎮 Quick Game started', 'The rounds have begun.');
-    if (this.sessions.get(session.guildId) !== session) return 'That Quick Game was cancelled.';
+    // Keep the card edits ordered, but never gate the first question on a slow edit.
+    void this.editAnnouncement(session, '🎮 Quick Game started', 'The rounds have begun.');
     return this.openRound(session);
   }
 
@@ -332,29 +351,34 @@ export class GameNight {
   refreshCountdown(session, plan) {
     const pending = () => this.sessions.get(session.guildId) === session &&
       session.phase === 'Announced' && session.startsAt > this.now();
-    if (!session.announcement?.edit || !pending() ||
+    if (!session.announcement?.edit || session.announcementGone || !pending() ||
         session.startsAt - this.now() <= COUNTDOWN_REFRESH_MS) return;
     session.countdownRefresh = this.setTimer(async () => {
       session.countdownRefresh = null;
       if (!pending()) return;
       // The final started/cancelled card always overwrites any in-flight tick.
-      const edited = await this.queueAnnouncementEdit(session, () =>
+      await this.queueAnnouncementEdit(session, () =>
         pending() ? this.announcement(plan, session.startsAt) : null);
-      if (edited) this.refreshCountdown(session, plan);
+      // A transient failure should only skip this tick, not freeze the countdown.
+      this.refreshCountdown(session, plan);
     }, COUNTDOWN_REFRESH_MS);
   }
 
   queueAnnouncementEdit(session, buildCard) {
-    if (!session.announcement?.edit) return Promise.resolve(false);
-    session.announcementEdits = (session.announcementEdits ?? Promise.resolve())
-      .then(async () => {
-        const card = buildCard();
-        if (!card) return false;
-        await session.announcement.edit({ embeds: [card], allowedMentions: NO_PINGS });
-        return true;
-      })
-      .catch(() => false);
-    return session.announcementEdits;
+    if (!session.announcement?.edit || session.announcementGone) return Promise.resolve();
+    const edit = async () => {
+      if (session.announcementGone) return;
+      const card = buildCard();
+      if (card) await session.announcement.edit({ embeds: [card], allowedMentions: NO_PINGS });
+    };
+    const queued = (session.announcementEdits ? session.announcementEdits.then(edit) : edit())
+      .catch(error => {
+        if ([10003, 10008, 50001, 50013].includes(error?.code)) session.announcementGone = true;
+      }).finally(() => {
+        if (session.announcementEdits === queued) session.announcementEdits = null;
+      });
+    session.announcementEdits = queued;
+    return queued;
   }
 
   editAnnouncement(session, title, description) {
@@ -434,10 +458,10 @@ export class GameNight {
       const msg = await session.channel.send({
         embeds: [roundCard(state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
       });
-      const round = { game, msg, ready: !game.reveal, openedAt: this.now(), guesses: new Map() };
+      const round = { game, msg, ready: false, guesses: new Map() };
       if (this.sessions.get(session.guildId) !== session) {
         await this.disableButtons(round);
-        return;
+        return 'This Quick Game was cancelled.';
       }
       session.openedAny = true;
       session.round = round;
@@ -450,13 +474,15 @@ export class GameNight {
             await this.cancelSession(session, 'I couldn’t open the answer buttons.');
             return;
           }
-          if (this.sessions.get(session.guildId) !== session || session.round !== round) return;
-          round.ready = true;
-          round.openedAt = this.now();
-          session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME_MS);
+          if (this.sessions.get(session.guildId) !== session || session.round !== round) {
+            // A delayed reveal edit may have restored the buttons after cancellation.
+            await this.disableButtons(round);
+            return;
+          }
+          this.openAnswers(session, round);
         }, FLASH_MS);
       } else {
-        session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME_MS);
+        this.openAnswers(session, round);
       }
       this.notifyPanel(session.guildId);
       return null;
@@ -466,6 +492,15 @@ export class GameNight {
       }
       return session.practice ? 'Couldn’t open this round. Try again in a moment.' : 'I couldn’t post a round in the game channel.';
     }
+  }
+
+  openAnswers(session, round) {
+    round.ready = true;
+    round.openedAt = this.now();
+    if (session.practice && session.index === 0) {
+      this.practiceUntil.set(session.guildId, round.openedAt + PRACTICE_COOLDOWN_MS);
+    }
+    session.timer = this.setTimer(() => this.finishRound(session, round), ANSWER_TIME_MS);
   }
 
   async button(interaction) {
@@ -478,7 +513,7 @@ export class GameNight {
       !round || !round.game.choices || round.msg.id !== interaction.message?.id) {
       return ack();
     }
-    if (!round.ready) return ack();
+    if (!round.ready || !interaction.user?.id || interaction.user.bot) return ack();
     const elapsed = this.now() - round.openedAt;
     if (elapsed >= ANSWER_TIME_MS || this.now() >= session.leaseEndsAt) return ack();
     const userId = interaction.user.id;
@@ -514,16 +549,11 @@ export class GameNight {
     const source = publicSource(round.game.sourceUrl);
     const embed = quickCard(round.game.title,
       `**${correctCount} correct · ${incorrectCount} incorrect**\nAnswer: **${round.game.solution}**${source}`);
-    const top = [...session.scores.values()].reduce((max, points) => Math.max(max, points), 0);
-    const leaders = [...session.scores].filter(([, score]) => score === top).map(([id]) => id);
-    const winners = leaders.sort((a, b) => {
-      const left = session.speeds.get(a);
-      const right = session.speeds.get(b);
-      return left.elapsed - right.elapsed || left.entries - right.entries || left.first - right.first;
-    }).slice(0, 1);
     if (last) {
-      const winner = winners[0];
-      let award = winner && !session.practice ? await this.champion.award(session.guild, winners)
+      const standings = rankedScores(session);
+      const winner = standings[0]?.[0];
+      const tied = standings.length > 1 && standings[0][1] === standings[1][1];
+      let award = winner && !session.practice ? await this.champion.award(session.guild, [winner])
         .catch(() => 'I could not verify the Champion award.')
         : 'No role awarded this session.';
       if (/check the role|could not verify|may not have completed/i.test(award)) {
@@ -532,11 +562,11 @@ export class GameNight {
       }
       if (this.sessions.get(session.guildId) !== session) return;
       const results = quickCard('📊 Quick Game results').addFields(
-        { name: 'Final scoreboard', value: this.scoreboard(session, '\n') },
+        { name: 'Final scoreboard', value: this.scoreboard(session, '\n', standings) },
         { name: `Final round: ${round.game.title}`, value: embed.data.description },
       );
       const champion = quickCard(session.practice ? '🏆 Casual Quick Game winner' : '🏆 Quick Game Champion', winner
-        ? `Congratulations, <@${winner}>! ${session.practice ? 'You won the casual game.' : 'You’re the Quick Game Champion.'}${leaders.length > 1 ? ' Fastest correct answers broke the tie.' : ''}`
+        ? `Congratulations, <@${winner}>! ${session.practice ? 'You won the casual game.' : 'You’re the Quick Game Champion.'}${tied ? ' Fastest correct answers broke the tie.' : ''}`
         : 'No winner this session.');
       if (session.practice) champion.setFooter({ text: 'Just for fun · No role rewards or pings' });
       else champion.addFields({ name: 'Champion reward', value: award || 'No role awarded this session.' });
@@ -572,8 +602,7 @@ export class GameNight {
     }
   }
 
-  scoreboard(session, separator = ' · ') {
-    const scores = [...session.scores].sort((a, b) => b[1] - a[1]);
+  scoreboard(session, separator = ' · ', scores = rankedScores(session)) {
     return scores.length ? scores.slice(0, 20).map(([id, points]) => `<@${id}>: ${points}`).join(separator) + (scores.length > 20 ? `${separator}+${scores.length - 20} more` : '') : 'No points yet.';
   }
 
@@ -583,11 +612,15 @@ export class GameNight {
 
   clear(guildId) {
     const session = this.sessions.get(guildId);
+    clearQuickGamePanels(this.client, guildId);
+    clearQuickGamePlayMenu(this.client, guildId);
+    this.launching.delete(guildId);
     this.watchers.delete(guildId);
     this.practiceUntil.delete(guildId);
     this.last.delete(guildId);
     if (!session) return;
     this.clearTimer(session.timer);
+    this.clearCountdownRefresh(session);
     this.sessions.delete(guildId);
     void this.release(guildId, session.token);
   }

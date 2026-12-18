@@ -78,3 +78,20 @@ test('the bounded recent picker avoids rerunning recent clues for each guild ind
   assert.equal(make(() => 0.25, 'typing', 'server with fixed RNG').length, 1);
   assert.equal(make(() => 0.25, 'typing', 'server with fixed RNG').length, 1);
 });
+
+test('Odd One Out never marks a word that also fits the displayed category as wrong', () => {
+  const random = seeded(35);
+  const overlaps = {
+    metals: ['Mercury'], insects: ['Cricket'], fruit: ['Pepper'],
+    'tree species': ['Apple', 'Mango', 'Peach', 'Pear', 'Fig', 'Clove', 'Cinnamon'],
+  };
+  const seen = new Set();
+  for (let i = 0; i < 8000; i++) {
+    const [round] = pickNightRounds(random, 'odd');
+    const category = round.prompt.match(/belong with (.+)\.$/)[1];
+    seen.add(category);
+    assert.ok(!overlaps[category]?.includes(round.solution), round.solution + ' also fits ' + category);
+    assert.equal(new Set(round.choices).size, 4);
+  }
+  assert.equal(seen.size, groups.length);
+});

@@ -605,3 +605,189 @@ test('a regular member opens .qg and starts there with the button, without role 
   assert.equal(sent.filter(post => post.content).length, 0);
   assert.match(cardText(sent.at(-1)), /Casual Quick Game winner/);
 });
+
+test('a latecomer who wins on speed leads every scoreboard, including the top 20', async () => {
+  let now = 1_770_000_000_000;
+  const { client, guild, sent, tick, awards } = mockSetup({ rounds: testRounds.slice(0, 2), now: () => now });
+  const game = client.gameNight;
+  await game.startNow(guild);
+  const session = game.sessions.get(guild.id);
+  now += 2_000;
+  for (let i = 0; i < 20; i++) await game.button(click(session.round, 'player' + i).interaction);
+  await tick();
+  await tick();
+  now += 500;
+  await game.button(click(session.round, 'fast').interaction);
+  await tick();
+  assert.deepEqual(awards, [['fast']]);
+  const results = sent.at(-2).embeds[0].toJSON().fields[0].value;
+  assert.match(results, /^<@fast>: 1\n<@player0>: 1/);
+  assert.match(results, /\+1 more$/);
+  assert.equal(game.state(guild.id).scores, results);
+  assert.equal((await game.status(guild)).toJSON().fields.find(f => f.name === 'Scoreboard').value, results);
+});
+
+test('the live scoreboard uses cumulative correct-answer time, with points taking priority', async () => {
+  let now = 1_770_000_000_000;
+  const { client, guild, sent, tick } = mockSetup({ now: () => now });
+  const game = client.gameNight;
+  await game.startNow(guild);
+  const session = game.sessions.get(guild.id);
+  const guess = async (id, delay) => {
+    now += delay;
+    await game.button(click(session.round, id).interaction);
+  };
+  await guess('A', 300);
+  await guess('B', 500);
+  await tick();
+  await tick();
+  await guess('C', 50);
+  await guess('B', 50);
+  await guess('A', 1100);
+  await tick();
+  const order = '<@B>: 2\n<@A>: 2\n<@C>: 1';
+  assert.equal(game.state(guild.id).scores, order);
+  assert.equal(sent.at(-1).embeds[0].toJSON().fields[0].value, order);
+});
+
+test('a failed first casual post releases the lock and allows an immediate retry', async () => {
+  const { client, guild, channel, timers } = mockSetup();
+  const game = client.gameNight;
+  const send = channel.send;
+  channel.send = async () => { throw new Error('transient post failure'); };
+  assert.match(await game.startCasual(guild, channel.id), /try again/i);
+  assert.equal(timers.size, 0);
+  channel.send = send;
+  assert.equal(await game.startCasual(guild, channel.id), null);
+  assert.equal(game.state(guild.id).state, 'Active');
+});
+
+test('a missed countdown update recovers without moving the deadline or pinging again', async () => {
+  let now = 1_770_000_000_000;
+  const { client, guild, posted, timers, config, sent } = mockSetup({ now: () => now });
+  config.pingRoleId = 'notify';
+  guild.roles.cache.set('notify', { id: 'notify', mentionable: true });
+  const game = client.gameNight;
+  await game.announce(guild);
+  const session = game.sessions.get(guild.id);
+  const deadline = session.startsAt;
+  const edit = posted[0].edit;
+  posted[0].edit = async () => { throw new Error('transient edit failure'); };
+  for (let i = 0; i < 2; i++) {
+    now += 5000;
+    const id = session.countdownRefresh;
+    const fire = timers.get(id);
+    assert.ok(fire, 'the countdown should keep updating');
+    timers.delete(id);
+    await fire();
+    posted[0].edit = edit;
+  }
+  assert.equal(session.startsAt, deadline);
+  assert.match(cardText(posted[0].payload), /50s left/);
+  assert.equal(sent.filter(p => p.content).length, 1);
+});
+
+test('a slow countdown edit cannot hold up the first question or overwrite the started card', async () => {
+  const { client, guild, posted, timers } = mockSetup();
+  const game = client.gameNight;
+  await game.announce(guild);
+  const session = game.sessions.get(guild.id);
+  const edit = posted[0].edit;
+  let resume;
+  const hold = new Promise(resolve => { resume = resolve; });
+  posted[0].edit = async payload => { await hold; await edit(payload); };
+  const tick = timers.get(session.countdownRefresh)();
+  await new Promise(resolve => setImmediate(resolve));
+  const start = timers.get(session.timer)();
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.ok(session.round?.ready, 'first question should be open at the deadline');
+  } finally {
+    resume();
+    await Promise.all([tick, start, session.announcementEdits]);
+  }
+  assert.match(cardText(posted[0].payload), /Quick Game started/);
+  assert.equal(posted.length, 2);
+});
+
+test('cancelling during a pending Memory Flash edit leaves no clickable answers', async () => {
+  const { client, guild, posted, tick, timers, awards } = mockSetup({ rounds: [sampleRound('memory')] });
+  const game = client.gameNight;
+  await game.startNow(guild);
+  const question = posted[0];
+  const edit = question.edit;
+  let resume;
+  const hold = new Promise(resolve => { resume = resolve; });
+  question.edit = async payload => {
+    if (payload.components?.length) await hold;
+    await edit(payload);
+  };
+  const opening = tick();
+  await game.cancel(guild);
+  resume();
+  await opening;
+  assert.deepEqual(question.payload.components, []);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(awards, []);
+});
+
+test('leaving during a countdown clears both timers and releases the guild for a fresh game', async () => {
+  const { client, guild, timers, posted } = mockSetup();
+  const game = client.gameNight;
+  await game.announce(guild);
+  const callbacks = [...timers.values()];
+  game.clear(guild.id);
+  assert.equal(timers.size, 0);
+  assert.equal(await game.startNow(guild), null);
+  for (const callback of callbacks) await callback();
+  assert.equal(posted.length, 2);
+  assert.equal(game.state(guild.id).state, 'Active');
+});
+
+test('leaving before a database claim resolves cannot resurrect a Quick Game', async () => {
+  const { client, guild, timers, posted } = mockSetup();
+  const game = client.gameNight;
+  let resume, signal;
+  const hold = new Promise(resolve => { resume = resolve; });
+  const entered = new Promise(resolve => { signal = resolve; });
+  const claim = game.config.claim;
+  game.config.claim = async (...args) => { signal(); await hold; return claim(...args); };
+  const launch = game.announce(guild);
+  await entered;
+  game.clear(guild.id);
+  resume();
+  await launch;
+  assert.equal(posted.length, 0);
+  assert.equal(timers.size, 0);
+  assert.equal(game.state(guild.id).state, 'Idle');
+  assert.equal(await game.startNow(guild), null);
+});
+
+test('bot clicks cannot score or win a Champion role', async () => {
+  const { client, guild, awards, tick } = mockSetup({ rounds: [testRounds[0]] });
+  const game = client.gameNight;
+  await game.startNow(guild);
+  const { round } = game.sessions.get(guild.id);
+  const bot = click(round, 'bot');
+  bot.interaction.user.bot = true;
+  await game.button(bot.interaction);
+  assert.equal(bot.deferred(), 1);
+  assert.equal(round.guesses.size, 0);
+  await tick();
+  assert.deepEqual(awards, []);
+});
+
+test('a stale casual start button cannot start a game after the bot leaves and rejoins', async () => {
+  const { client, guild, posted, msg, channel } = mockSetup();
+  await messageCreate.execute(msg('.qg'), client);
+  const menu = posted[0];
+  client.gameNight.clear(guild.id);
+  await interactionCreate.execute({
+    isButton: () => true, isChatInputCommand: () => false,
+    customId: menu.payload.components[0].toJSON().components[0].custom_id,
+    message: menu, guild, guildId: guild.id, channelId: channel.id, user: { id: 'member' },
+    deferUpdate: async () => {}, editReply: async () => {},
+  }, client);
+  assert.equal(client.gameNight.state(guild.id).state, 'Idle');
+  assert.equal(posted.length, 1);
+});

@@ -10,6 +10,7 @@ const botId = '111111111111111111';
 const guildId = '222222222222222222';
 const adminId = '333333333333333333';
 const eventId = '444444444444444444';
+const threadId = '999999999999999999';
 const notifyId = '555555555555555555';
 const championId = '666666666666666666';
 const winnerId = '777777777777777777';
@@ -39,10 +40,12 @@ function fixture(initial = {}) {
     },
   });
   const admin = channel(adminId), event = channel(eventId);
+  const thread = { ...channel(threadId), type: ChannelType.PublicThread };
   const guild = {
-    id: guildId, channels: { cache: new Map([[adminId, admin], [eventId, event]]) },
-    roles: { cache: new Map([[notifyId, { id: notifyId }]]) },
-    members: { me: {}, cache: new Map(), fetch: async () => ({ id: managerId, permissions }) },
+    id: guildId, channels: { cache: new Map([[adminId, admin], [eventId, event], [threadId, thread]]) },
+    roles: { cache: new Map([[notifyId, { id: notifyId }],
+      [championId, { id: championId, editable: true, permissions: new PermissionsBitField() }]]) },
+    members: { me: { permissions }, cache: new Map(), fetch: async () => ({ id: managerId, permissions }) },
   };
   const client = { user: { id: botId }, config: new ConfigService(), scheduler: { isChannelBusy: () => false } };
   client.gameNight = new GameNight(client, {
@@ -72,7 +75,7 @@ function fixture(initial = {}) {
   const press = async (m, customId, kind = 'button', value, perms = permissions) => {
     const replies = [];
     const i = {
-      customId, message: m, guild, guildId, channelId: m.channelId, user: { id: managerId }, memberPermissions: perms,
+      customId, message: m, guild, guildId, channel: guild.channels.cache.get(m.channelId), channelId: m.channelId, user: { id: managerId }, memberPermissions: perms,
       isButton: () => kind === 'button', isChatInputCommand: () => false, isChannelSelectMenu: () => kind === 'channel',
       isStringSelectMenu: () => kind === 'select', isRoleSelectMenu: () => kind === 'role', isModalSubmit: () => kind === 'modal',
       fields: { getTextInputValue: () => value }, values: [value],
@@ -80,14 +83,7 @@ function fixture(initial = {}) {
       showModal: async modal => { i.modal = modal.toJSON(); },
       deferUpdate: async () => { i.deferred = true; },
       deferReply: async payload => { i.deferred = true; i.flags = payload?.flags; },
-      editReply: async payload => {
-        replies.push(payload);
-        if (customId === 'takina_dashboard_night') {
-          i.published = { id: 'bootstrap', channelId: m.channelId, author: { id: botId }, payload,
-            edit: async value => { i.published.payload = value; } };
-          return i.published;
-        }
-      },
+      editReply: async payload => { replies.push(payload); },
       followUp: async payload => { replies.push(payload); },
     };
     await interactionCreate.execute(i, client);
@@ -104,7 +100,7 @@ function fixture(initial = {}) {
     timers.delete(pair[0]);
     await pair[1].fn();
   };
-  return { cfg, reward, awards, client, guild, admin, event, sent, run, press, click, tick, timers, edits: () => edits };
+  return { cfg, reward, awards, client, guild, admin, event, thread, sent, run, press, click, tick, timers, edits: () => edits };
 }
 
 async function until(predicate) {
@@ -115,17 +111,16 @@ async function until(predicate) {
   assert.fail('Expected panel update not observed');
 }
 
-test('bootstrap, configure, preview, announce, play and award through real Discord entry points', async () => {
+test('a fresh .setup can configure, preview, announce, play and award without a separate admin channel', async () => {
   const f = fixture();
   await f.run('.setup');
   const overview = f.sent[0];
-  const { replies, i } = await f.press(overview, 'takina_dashboard_night');
+  const { i } = await f.press(overview, 'takina_dashboard_night');
+  assert.equal(i.deferred, true);
   assert.equal(i.flags, undefined);
-  assert.ok(replies[0].embeds.length);
-  const setup = i.published;
-  await f.click(setup, 'bootstrapAdmin', 'channel', adminId);
-  assert.equal(f.cfg.adminChannelId, adminId);
-  await f.run('.quickgame');
+  assert.equal(f.sent.length, 2);
+  assert.equal(embed(overview.payload).title, 'Takina Setup');
+  assert.deepEqual(f.cfg, {});
   const panel = f.sent.at(-1);
   assert.equal(stateText(panel.payload), '**Idle**');
   assert.equal(component(panel.payload, 'announce').disabled, true);
@@ -136,7 +131,7 @@ test('bootstrap, configure, preview, announce, play and award through real Disco
   await f.click(panel, 'gameType', 'select', 'typing');
   await f.click(panel, 'gameChannel', 'channel', eventId);
   await f.click(panel, 'pingRole', 'role', notifyId);
-  assert.deepEqual(f.cfg, { adminChannelId: adminId, channelId: eventId, gameType: 'typing', pingRoleId: notifyId });
+  assert.deepEqual(f.cfg, { channelId: eventId, gameType: 'typing', pingRoleId: notifyId });
   await f.click(panel, 'home');
   await f.click(panel, 'reward');
   await f.click(panel, 'championRole', 'role', championId);
@@ -145,6 +140,7 @@ test('bootstrap, configure, preview, announce, play and award through real Disco
   await f.press(panel, duration.i.modal.custom_id, 'modal', '1d');
   assert.equal(f.reward.durationText, '1d');
   await f.click(panel, 'home');
+  assert.equal(component(panel.payload, 'announce').disabled, false);
   const preview = await f.click(panel, 'preview');
   assert.equal(preview.i.flags, undefined);
   assert.equal(preview.replies[0].content, undefined);
@@ -234,16 +230,157 @@ test('Champion removal requires Manage Roles and affects only the confirmed awar
   assert.deepEqual(f.awards, [second]);
 });
 
-test('a public bootstrap rejects controls from a replaced setup message', async () => {
-  const f = fixture();
-  await f.run('.setup');
-  const overview = f.sent[0];
-  const first = (await f.press(overview, 'takina_dashboard_night')).i.published;
-  const oldPayload = first.payload;
-  const second = (await f.press(overview, 'takina_dashboard_night')).i.published;
-  const denied = await f.click({ ...first, id: 'old-id', payload: oldPayload }, 'bootstrapAdmin', 'channel', adminId);
-  assert.match(embed(denied.replies[0]).description, /current|expired/);
-  assert.equal(f.cfg.adminChannelId, undefined);
-  await f.click(second, 'bootstrapAdmin', 'channel', adminId);
+async function dashboardPanel(f, channel) {
+  await f.run('.setup', { channel });
+  const overview = f.sent.at(-1);
+  const { i } = await f.press(overview, 'takina_dashboard_night');
+  assert.equal(i.deferred, true);
+  const panel = f.sent.at(-1);
+  assert.equal(panel.channelId, channel.id);
+  assert.equal(embed(panel.payload).title, '🎮 Quick Game control panel');
+  return panel;
+}
+
+test('Manage Quick Game opens here even with another admin channel, keeping one event across panels', async () => {
+  const f = fixture({ channelId: eventId, adminChannelId: adminId, pingRoleId: notifyId });
+  await f.run('.quickgame');
+  const adminPanel = f.sent[0];
+  const panel = await dashboardPanel(f, f.thread);
+  await f.click(panel, 'config');
+  await f.click(panel, 'gameType', 'select', 'memory');
+  assert.equal(f.cfg.gameType, 'memory');
   assert.equal(f.cfg.adminChannelId, adminId);
+  await f.click(panel, 'home');
+  await f.click(adminPanel, 'refresh');
+  assert.equal(embed(adminPanel.payload).fields.find(field => field.name === 'Game type').value, 'Memory Flash');
+  await Promise.all([f.click(panel, 'announce'), f.click(adminPanel, 'announce')]);
+  assert.deepEqual(f.sent.filter(m => m.payload.content).map(m => m.channelId), [eventId]);
+  await until(() => [panel, adminPanel].every(m => /Announced/.test(stateText(m.payload))));
+  const cancel = components(adminPanel.payload).find(c => c.label === 'Cancel game');
+  await f.press(adminPanel, cancel.custom_id);
+  await until(() => /Cancelled/.test(stateText(panel.payload)));
+  assert.equal(f.timers.size, 0);
+});
+
+test('a new dashboard only replaces controls in its channel and keeps permission checks', async () => {
+  const f = fixture({ channelId: eventId, adminChannelId: adminId });
+  const first = await dashboardPanel(f, f.event);
+  const oldStart = component(first.payload, 'start').custom_id;
+  const second = await dashboardPanel(f, f.event);
+  assert.deepEqual(first.payload.components, []);
+  const denied = await f.press(first, oldStart);
+  assert.match(embed(denied.replies[0]).description, /fresh panel/);
+  await f.press({ ...second, channelId: threadId }, oldStart);
+  await f.press(second, oldStart, 'button', undefined, new PermissionsBitField());
+  assert.equal(f.client.gameNight.state(guildId).state, 'Idle');
+  await f.click(second, 'reward');
+  const noRoles = await f.click(second, 'championRole', 'role', championId, new PermissionsBitField(PermissionFlagsBits.ManageGuild));
+  assert.match(embed(noRoles.replies[0]).description, /Manage Roles/);
+  assert.equal(f.reward.roleId, undefined);
+  await f.click(second, 'home');
+  await f.click(second, 'start');
+  assert.equal(f.client.gameNight.state(guildId).state, 'Active');
+  assert.equal(f.sent.at(-1).channelId, eventId);
+});
+
+test('a missing admin channel can be repaired in place and the shortcut still works there', async () => {
+  const f = fixture({ adminChannelId: 'deleted', channelId: eventId });
+  const panel = await dashboardPanel(f, f.thread);
+  await f.click(panel, 'config');
+  await f.click(panel, 'adminChannel', 'channel', adminId);
+  assert.equal(f.cfg.adminChannelId, adminId);
+  await f.click(panel, 'home');
+  await f.run('.quickgame');
+  assert.equal(f.sent.at(-1).channelId, adminId);
+  await f.click(panel, 'start');
+  assert.equal(f.sent.at(-1).channelId, eventId);
+  assert.equal(f.client.gameNight.state(guildId).state, 'Active');
+});
+
+test('start, skip and cancel controls only perform the action shown for the intended game', async () => {
+  const f = fixture({ channelId: eventId, adminChannelId: adminId });
+  await f.run('.quickgame');
+  const panel = f.sent[0];
+  const controlId = label => components(panel.payload).find(c => c.label === label).custom_id;
+  const start = controlId('Start now');
+  await f.click(panel, 'announce');
+  const skip = controlId('Skip countdown');
+  const cancel = controlId('Cancel game');
+  await f.press(panel, start);
+  assert.equal(f.client.gameNight.state(guildId).state, 'Announced', 'old Start now cannot skip');
+  await f.press(panel, cancel);
+  await f.press(panel, skip);
+  assert.equal(f.client.gameNight.state(guildId).state, 'Cancelled', 'old skip cannot launch');
+  await f.click(panel, 'announce');
+  await f.press(panel, cancel);
+  await f.press(panel, skip);
+  assert.equal(f.client.gameNight.state(guildId).state, 'Announced', 'old clicks cannot affect the next event');
+  await f.press(panel, controlId('Skip countdown'));
+  assert.equal(f.client.gameNight.state(guildId).state, 'Active');
+  await f.press(panel, controlId('Cancel game'));
+  assert.equal(f.client.gameNight.state(guildId).state, 'Cancelled');
+  assert.equal(f.timers.size, 0);
+});
+
+test('even a mentionable ping role needs a configured game channel', async () => {
+  const f = fixture({ adminChannelId: adminId });
+  f.guild.roles.cache.get(notifyId).mentionable = true;
+  await f.run('.quickgame');
+  const panel = f.sent[0];
+  await f.click(panel, 'config');
+  await f.click(panel, 'pingRole', 'role', notifyId);
+  assert.equal(f.cfg.pingRoleId, undefined);
+  assert.match(embed(panel.payload).description, /main channel first/i);
+});
+
+test('a deleted Champion role cannot be promised in a preview or a public announcement', async () => {
+  const f = fixture({ channelId: eventId, adminChannelId: adminId, pingRoleId: notifyId });
+  f.reward.roleId = championId;
+  f.guild.roles.cache.delete(championId);
+  await f.run('.quickgame');
+  const panel = f.sent[0];
+  const preview = await f.click(panel, 'preview');
+  assert.match(embed(preview.replies[0]).description, /Champion role/);
+  await f.click(panel, 'announce');
+  assert.match(embed(panel.payload).description, /Champion role/);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.timers.size, 0);
+  f.reward.roleId = null;
+  await f.click(panel, 'announce');
+  assert.equal(f.client.gameNight.state(guildId).state, 'Announced');
+});
+
+test('deleting a panel in one channel leaves the other channel and its settings working', async () => {
+  const f = fixture({ channelId: eventId, adminChannelId: adminId });
+  const panel = await dashboardPanel(f, f.thread);
+  const obsolete = await dashboardPanel(f, f.admin);
+  const start = component(obsolete.payload, 'start').custom_id;
+  obsolete.edit = async () => { throw Object.assign(new Error('Deleted message'), { code: 10008 }); };
+  await f.click(panel, 'config');
+  const change = await f.click(panel, 'gameType', 'select', 'alpha');
+  assert.equal(change.replies.length, 0);
+  assert.equal(f.cfg.gameType, 'alpha');
+  assert.match(embed(panel.payload).description, /saved/);
+  await f.press(obsolete, start);
+  assert.equal(f.client.gameNight.state(guildId).state, 'Idle');
+  await f.click(panel, 'home');
+  await f.click(panel, 'start');
+  assert.equal(f.client.gameNight.state(guildId).state, 'Active');
+});
+
+test('the same .setup button reuses its panel and leaving clears all controls', async () => {
+  const f = fixture({ channelId: eventId });
+  const panel = await dashboardPanel(f, f.thread);
+  await f.click(panel, 'config');
+  await f.press(f.sent[0], 'takina_dashboard_night');
+  assert.equal(f.sent.length, 2);
+  assert.equal(stateText(panel.payload), '**Idle**');
+  const other = await dashboardPanel(f, f.event);
+  f.client.gameNight.clear(guildId);
+  for (const old of [panel, other]) {
+    const result = await f.click(old, 'start');
+    assert.match(embed(result.replies[0]).description, /fresh panel/);
+  }
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.client.gameNight.state(guildId).state, 'Idle');
 });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import { quickCard } from '../games/quickGameCards.js';
 import { nightEmbed, nightGameChoices, createQuickGamePicker, QUICK_GAME_ANSWER_SECONDS } from '../games/nightGames.js';
-import { canHostNight, canPingNight, createQuickGameConfig, discordTime } from '../services/quickGameConfig.js';
+import { canHostNight, canPingNight, canPlayQuickGameHere, createQuickGameConfig, discordTime } from '../services/quickGameConfig.js';
 import { createChampionService, championSummary, canAwardChampion } from '../services/gameNightChampion.js';
 import { createQuickGameFreshQuestions } from '../services/quickGameFreshQuestions.js';
 import { clearQuickGamePanels, openQuickGamePanel } from './gameNightPanel.js';
@@ -137,12 +137,13 @@ export class GameNight {
         await say('Use `.qg` to open Quick Game.');
         return true;
       }
+      if (!action) {
+        await openQuickGamePanel(message, this.client);
+        return true;
+      }
       const cfg = await this.config.settings(guild.id);
       inGameChannel = channel.id === cfg.channelId || this.isChannelActive(guild.id, channel.id);
-      if (!action) {
-        if (inGameChannel && (cfg.adminChannelId !== channel.id || !message.member?.permissions?.has(PermissionFlagsBits.ManageGuild))) await react('🎮');
-        else await openQuickGamePanel(message, this.client);
-      } else if (action === 'status') {
+      if (action === 'status') {
         await channel.send({ embeds: [await this.status(guild)], allowedMentions: NO_PINGS });
       } else if (action === 'reward') {
         if (!message.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
@@ -196,24 +197,25 @@ export class GameNight {
   }
 
   async plan(guild, ping, { practice = false, originChannelId } = {}) {
-    const cfg = await this.config.settings(guild.id);
-    if (practice && (!cfg.channelId || originChannelId !== cfg.channelId)) {
-      return { error: cfg.channelId
-        ? 'Play casual Quick Game in <#' + cfg.channelId + '> with `.qg`.'
-        : 'Casual Quick Game isn’t available here yet.' };
+    if (practice) {
+      const channel = await this.getChannel(guild, originChannelId);
+      return canPlayQuickGameHere(guild, channel)
+        ? { channel, role: null, reward: {}, gameType: 'random' }
+        : { error: 'Casual Quick Game isn’t available here. Check that Takina can view the channel, send messages, and embed links.' };
     }
+    const cfg = await this.config.settings(guild.id);
     const channel = await this.getChannel(guild, cfg.channelId);
-    if (!canHostNight(guild, channel)) return { error: practice ? 'Casual Quick Game isn’t available in this channel right now.' :
+    if (!canHostNight(guild, channel)) return { error:
       'Choose a valid game channel where Takina can view, send messages, and embed links.' };
     const role = ping && cfg.pingRoleId ? await this.getRole(guild, cfg.pingRoleId) : null;
     if (ping && cfg.pingRoleId && !canPingNight(guild, role, channel)) {
       return { error: 'Takina cannot ping the selected role here. Pick another announcement role or clear it.' };
     }
-    const reward = practice ? {} : await this.champion.settings(guild.id);
+    const reward = await this.champion.settings(guild.id);
     if (reward.roleId && !canAwardChampion(guild, await this.getRole(guild, reward.roleId))) {
       return { error: 'I can’t verify the Champion role. Check its permissions and position, select another role, or turn off new awards.' };
     }
-    return { channel, role, reward, gameType: practice ? 'random' : cfg.gameType || 'random' };
+    return { channel, role, reward, gameType: cfg.gameType || 'random' };
   }
 
   announcement(plan, startsAt, preview = false) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ChannelType, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
-import { createQuickGameConfig, QuickGameConfig, canHostNight, canPingNight } from '../src/services/quickGameConfig.js';
+import { createQuickGameConfig, QuickGameConfig, canHostNight, canPingNight, canPlayQuickGameHere } from '../src/services/quickGameConfig.js';
 
 test('manual config reuses the legacy collection, removes only schedule fields, and whitelists manual settings', async () => {
   const records = [];
@@ -58,4 +58,32 @@ test('channel and ping validation excludes @everyone, managed roles, and channel
   assert.equal(canPingNight(guild, { ...role, id: guild.id }, channel), false);
   p.remove(PermissionFlagsBits.EmbedLinks);
   assert.equal(canHostNight(guild, channel), false);
+});
+
+test('launch claim initializes an unconfigured guild and rejects a duplicate active claim', async () => {
+  let insert = false;
+  const config = createQuickGameConfig({ model: {
+    updateOne: async (filter, update, options) => {
+      assert.equal(filter.guildId, 'new-guild');
+      assert.equal(options.upsert, true);
+      if (insert) throw Object.assign(new Error(), { code: 11000, keyPattern: { guildId: 1 } });
+      insert = true;
+      return { modifiedCount: 0, upsertedCount: 1 };
+    },
+  } });
+  assert.equal(await config.claim('new-guild', 'one', 1000), true);
+  assert.equal(await config.claim('new-guild', 'two', 1000), false);
+});
+
+test('casual channel permissions distinguish active threads from normal channels', () => {
+  const guild = { members: { me: {} } };
+  const perms = new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.SendMessagesInThreads]);
+  const channel = { type: ChannelType.PublicThread, send() {}, permissionsFor: () => perms };
+  assert.ok(canPlayQuickGameHere(guild, channel));
+  assert.ok(!canPlayQuickGameHere(guild, { ...channel, archived: true }));
+  assert.ok(!canPlayQuickGameHere(guild, { ...channel, type: ChannelType.GuildText }));
+  perms.add(PermissionFlagsBits.SendMessages);
+  assert.ok(canPlayQuickGameHere(guild, { ...channel, type: ChannelType.GuildText }));
+  perms.remove(PermissionFlagsBits.EmbedLinks);
+  assert.ok(!canPlayQuickGameHere(guild, channel));
 });

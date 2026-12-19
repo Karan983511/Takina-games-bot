@@ -76,7 +76,7 @@ function mainView(cfg, reward, progress, note, gameChannelUsable) {
 }
 
 function settingsView(cfg, reward, progress, note) {
-  const embed = quickCard('⚙️ Quick Game settings', note || 'Choose where games are played. The optional admin channel is for `.quickgame` and notices.')
+  const embed = quickCard('⚙️ Quick Game settings', note || 'Choose where games are played. The optional admin channel is for diagnostic notices.')
     .addFields(
       { name: 'Game type', value: gameLabel(cfg.gameType), inline: true },
       { name: 'Game channel', value: channelText(cfg.channelId), inline: true },
@@ -90,7 +90,7 @@ function settingsView(cfg, reward, progress, note) {
       row(new StringSelectMenuBuilder().setCustomId(PREFIX + 'gameType').setPlaceholder('Choose a game type')
         .addOptions(types.map(type => ({ value: type.id, label: type.title, default: type.id === (cfg.gameType ?? 'random') })))),
       channelPicker('gameChannel', 'Choose the main game channel'),
-      channelPicker('adminChannel', 'Admin channel for .quickgame and notices (optional)'),
+      channelPicker('adminChannel', 'Admin notices channel (optional)'),
       rolePicker('pingRole', 'Choose the announcement role'),
     );
   }
@@ -190,14 +190,6 @@ async function showPanel(game, guild, state, channel, dashboardId) {
   const snapshot = await settings(game, guild);
   const [cfg] = snapshot;
   if (state.closed) return;
-  if (!dashboardId) {
-    if (!canHostNight(guild, guild.channels.cache.get(cfg.adminChannelId))) {
-      return channel.send(notePayload('No usable admin channel is configured. ' + PANEL_WAIT));
-    }
-    if (channel.id !== cfg.adminChannelId) {
-      return channel.send(notePayload('Use `.quickgame` in ' + channelText(cfg.adminChannelId) + '. ' + PANEL_WAIT));
-    }
-  }
   if (!cfg.gameType || ['random', 'riddle'].includes(cfg.gameType)) game.warmFreshQuestions?.();
   const old = state.panels.get(channel.id);
   if (old && (!dashboardId || old.dashboardId === dashboardId)) {
@@ -287,7 +279,7 @@ export async function manageGameNight(interaction, client, action = 'open') {
     await interaction.deferUpdate();
     return await serial(state, async () => {
       const cfg = await game.config.settings(guild.id);
-      if (state.panels.get(panel.channelId) !== panel || (!panel.dashboardId && cfg.adminChannelId !== panel.channelId)) {
+      if (state.panels.get(panel.channelId) !== panel) {
         return respond(PANEL_WAIT);
       }
       if (!actionAllowed(panel.page, action)) return respond('That control is no longer on this page. Try the current controls.');
@@ -356,13 +348,6 @@ export async function manageGameNight(interaction, client, action = 'open') {
         if (action === 'adminChannel') {
           if (value === cfg.adminChannelId) return done('Admin channel unchanged.');
           await game.config.save(guild.id, { adminChannelId: value });
-          const previous = state.panels.get(cfg.adminChannelId);
-          if (previous && !previous.dashboardId) {
-            state.panels.delete(previous.channelId);
-            if (!state.panels.size) game.watchPanel?.(guild.id, null);
-            await previous.message.edit(notePayload('Admin shortcut moved to ' + channelText(value) + '. ' + PANEL_WAIT)).catch(() => {});
-            if (previous === panel) return refreshPanels(game, guild, state);
-          }
           return saved('Admin channel saved. You can keep using this panel.');
         }
         if (cfg.pingRoleId && !canPingNight(guild, guild.roles.cache.get(cfg.pingRoleId), channel)) {

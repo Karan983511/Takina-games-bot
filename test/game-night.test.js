@@ -505,12 +505,11 @@ test('a member can start a casual five-round game without consulting rewards or 
   assert.ok(sent.every(post => !post.content));
 });
 
-test('casual starts are limited to the game channel and cannot skip a Champion countdown', async () => {
+test('an elsewhere casual start cannot skip a Champion countdown', async () => {
   const { client, msg, other, guild, sent, timers } = mockSetup();
-  assert.match(await client.gameNight.startCasual(guild, other.id), /<#event>|game channel/i);
   assert.equal(client.gameNight.state(guild.id).state, 'Idle');
   assert.equal(await client.gameNight.announce(guild), null);
-  assert.match(await client.gameNight.startCasual(guild, 'event'), /already|progress/i);
+  assert.match(await client.gameNight.startCasual(guild, other.id), /already|progress/i);
   assert.equal(client.gameNight.state(guild.id).state, 'Announced');
   assert.equal(timers.size, 2);
 });
@@ -577,11 +576,11 @@ test('a reward announcement from the game channel does not post admin confirmati
 });
 
 test('a regular member opens .qg and starts there with the button, without role settings or pings', async () => {
-  const { client, guild, msg, posted, channel, other, sent, tick, awards } = mockSetup({ rounds: [testRounds[0]] });
+  const { client, guild, msg, posted, other, config, sent, tick, awards } = mockSetup({ rounds: [testRounds[0]] });
   const permissions = new PermissionsBitField();
+  delete config.channelId;
   await messageCreate.execute(msg('.qg', { permissions, channel: other }), client);
-  assert.equal(sent.length, 0);
-  await messageCreate.execute(msg('.qg', { permissions }), client);
+  assert.equal(sent[0].channel, other.id);
   const menu = posted[0];
   const control = menu.payload.components[0].toJSON().components[0];
   assert.match(control.label, /Start Game/i);
@@ -589,7 +588,7 @@ test('a regular member opens .qg and starts there with the button, without role 
   let acknowledged = 0;
   const press = {
     isButton: () => true, isChatInputCommand: () => false, customId: control.custom_id,
-    message: menu, guild, guildId: guild.id, channelId: channel.id, user: { id: 'member' },
+    message: menu, guild, guildId: guild.id, channelId: other.id, user: { id: 'member' },
     deferUpdate: async () => { acknowledged++; press.deferred = true; },
     editReply: value => menu.edit(value),
     followUp: async () => assert.fail('No extra message from the menu click'),
@@ -598,8 +597,9 @@ test('a regular member opens .qg and starts there with the button, without role 
   assert.equal(acknowledged, 2);
   const session = client.gameNight.sessions.get(guild.id);
   assert.ok(session?.practice);
+  assert.equal(session.channel.id, other.id);
   assert.equal(menu.payload.components.length, 0);
-  await interactionCreate.execute(click(session.round, 'member').interaction, client);
+  await interactionCreate.execute(click(session.round, 'member', 0, other.id).interaction, client);
   await tick();
   assert.equal(awards.length, 0);
   assert.equal(sent.filter(post => post.content).length, 0);

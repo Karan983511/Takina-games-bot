@@ -36,12 +36,14 @@ The bot saves the exact message ID of each newly posted regular game in MongoDB.
 ### Quick Game
 
 1. In any server channel or thread where Takina can post embeds, use `.setup` → **Manage Quick Game**. The full panel opens in that chat. Anyone can see it, and only members with **Manage Server** can use it. Each channel has its own panel for the same server-wide game.
-2. In **Game settings**, choose the game channel, a game type (or **Random mix** for five distinct games picked from the ten-game pool), and an optional announcement role. The optional admin channel is for the `.quickgame` shortcut and diagnostic notices. Opening a panel elsewhere leaves your settings unchanged.
+2. In **Game settings**, choose the game channel, a game type (or **Random mix** for five distinct games picked from the ten-game pool), and an optional announcement role. The optional admin channel receives diagnostic notices. Opening a panel elsewhere leaves your settings unchanged.
 3. **Preview announcement** shows a preview in the current chat without pinging anyone. **Announce** posts in the configured game channel and starts a one-time 60-second countdown. The same embed updates every five seconds without another ping. **Start now** starts immediately without pinging. **Skip countdown** starts an announced game early. **Cancel game** ends a pending or active game without awarding a Champion.
 
 For a bot-only alert, leave the announcement role unmentionable and give Takina **Mention @everyone, @here, and All Roles** only in the game channel. Takina only allows the configured role in its announcement. If Takina cannot verify the configured Champion role, check **Reward settings** before starting a Champion event.
 
-**Casual games:** Anyone can type `.qg` in the configured game channel and press **Start game**. It starts a random five-round set for fun, without announcements, pings or Champion rewards. Casual starts are limited to one per two minutes, and only one Quick Game can run or count down in the server at a time.
+**Casual games:** Anyone can type `.qg` in a server channel where Takina can post and embed messages, then press **Start game** to play right there. No setup is needed. It starts a random five-round set for fun, without announcements, pings or Champion rewards. Casual starts are limited to one per two minutes, and only one Quick Game can run or count down in the server at a time.
+
+**Control panel:** Members with **Manage Server** can open `.quickgame` in any server channel where Takina can post embeds. This does not move the Champion game channel.
 
 **Champion shortcut:** Members with **Manage Server** can run `.quickgame reward` from any server channel. The event still runs in the configured game channel, with the configured Champion reward. Takina posts a 60-second countdown, pings only the configured role, and starts the first round automatically.
 

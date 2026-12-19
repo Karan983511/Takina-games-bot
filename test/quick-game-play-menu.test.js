@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ChannelType } from 'discord.js';
 import {
   openQuickGamePlayMenu, handleQuickGamePlayButton, isQuickGamePlayButton,
 } from '../src/handlers/quickGamePlayMenu.js';
 import { QUICK_GAME_GOLD } from '../src/games/quickGameCards.js';
 import { QUICK_GAME_ANSWER_SECONDS, QUICK_GAME_RANDOM_ROUNDS } from '../src/games/nightGames.js';
 
-function fixture({ channelId = 'games', phase = 'Idle', start } = {}) {
+function fixture({ phase = 'Idle', start } = {}) {
   const posts = [], edits = [], calls = [], interactions = [];
-  const guild = { id: 'guild' };
+  const guild = { id: 'guild', members: { me: {} } };
   const bot = { id: 'bot' };
   const game = {
-    config: { settings: async () => ({ channelId }) },
     state: () => ({ state: phase }),
     startCasual: async (...args) => {
       calls.push(args);
@@ -22,7 +22,7 @@ function fixture({ channelId = 'games', phase = 'Idle', start } = {}) {
 
   function message(id = 'games', author = { id: 'player', bot: false }) {
     const channel = {
-      id,
+      id, type: ChannelType.GuildText, permissionsFor: () => ({ has: () => true }),
       send: async payload => {
         const output = { id: String(posts.length + 1), author: bot,
           edit: async next => { edits.push(next); } };
@@ -45,12 +45,11 @@ function fixture({ channelId = 'games', phase = 'Idle', start } = {}) {
     return click;
   }
   return { client, guild, message, interaction, posts, edits, calls, interactions,
-    setPhase(next) { phase = next; }, setChannel(next) { channelId = next; } };
+    setPhase(next) { phase = next; } };
 }
 
-test('public .qg displays one gold, unpinged Play menu only in the configured channel', async () => {
+test('public .qg displays one gold, unpinged Play menu per channel with no game channel configured', async () => {
   const f = fixture();
-  await openQuickGamePlayMenu(f.message('other'), f.client);
   await openQuickGamePlayMenu(f.message('games', { id: 'bot', bot: true }), f.client);
   assert.equal(f.posts.length, 0);
   await openQuickGamePlayMenu(f.message(), f.client);
@@ -68,6 +67,12 @@ test('public .qg displays one gold, unpinged Play menu only in the configured ch
   await openQuickGamePlayMenu(f.message(), f.client);
   assert.equal(f.posts.length, 1);
   assert.equal(f.edits.length, 1);
+  await openQuickGamePlayMenu(f.message('other'), f.client);
+  assert.equal(f.posts.length, 2);
+  await handleQuickGamePlayButton(f.interaction({ messageId: '2', inChannel: 'other' }), f.client);
+  assert.deepEqual(f.calls, [[f.guild, 'other']]);
+  await openQuickGamePlayMenu(f.message(), f.client);
+  assert.equal(f.posts.length, 2);
 });
 
 test('any member can start through the real menu once; stale or forged clicks do nothing', async () => {
@@ -94,7 +99,7 @@ test('any member can start through the real menu once; stale or forged clicks do
   assert.ok(f.interactions.every(interaction => interaction[0] === 'ack'));
 });
 
-test('busy, cooldown, and channel changes update the public menu rather than posting errors', async () => {
+test('busy and cooldown update the public menu rather than posting errors', async () => {
   const f = fixture({ phase: 'Announced', start: 'Try again <t:1800000000:R>.' });
   await openQuickGamePlayMenu(f.message(), f.client);
   await handleQuickGamePlayButton(f.interaction(), f.client);
@@ -105,9 +110,5 @@ test('busy, cooldown, and channel changes update the public menu rather than pos
   assert.equal(f.calls.length, 1);
   assert.match(f.edits[1].embeds[0].data.description, /<t:1800000000:R>/);
   assert.equal(f.edits[1].components.length, 1);
-  f.setChannel('moved');
-  await handleQuickGamePlayButton(f.interaction(), f.client);
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.edits[2].components.length, 0);
   assert.equal(f.posts.length, 1);
 });

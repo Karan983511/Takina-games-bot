@@ -24,6 +24,17 @@ export function canHostNight(guild, channel) {
     ]));
 }
 
+// Casual play uses the invoking server channel rather than the event configuration.
+export function canPlayQuickGameHere(guild, channel) {
+  if (!channel?.send || channel.archived || channel.locked) return false;
+  const thread = [ChannelType.PublicThread, ChannelType.PrivateThread, ChannelType.AnnouncementThread].includes(channel.type);
+  if (!thread && ![ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice, ChannelType.GuildStageVoice].includes(channel.type)) return false;
+  return Boolean(channel.permissionsFor?.(guild.members.me)?.has([
+    PermissionFlagsBits.ViewChannel, PermissionFlagsBits.EmbedLinks,
+    thread ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages,
+  ]));
+}
+
 export function canPingNight(guild, role, channel) {
   if (!role || role.id === guild.id || role.managed) return false;
   return Boolean(role.mentionable ||
@@ -39,10 +50,16 @@ export function createQuickGameConfig({ model = QuickGameConfig, now = Date.now 
       await model.updateOne({ guildId }, { $set: fields }, { upsert: true });
     },
     claim: async (guildId, token, expiresAt) => {
-      const result = await model.updateOne({
-        guildId, $or: [{ launchExpiresAt: null }, { launchExpiresAt: { $lte: now() } }],
-      }, { $set: { launchToken: token, launchExpiresAt: expiresAt } });
-      return result.modifiedCount === 1;
+      try {
+        const result = await model.updateOne({
+          guildId, $or: [{ launchExpiresAt: null }, { launchExpiresAt: { $lte: now() } }],
+        }, { $set: { launchToken: token, launchExpiresAt: expiresAt } }, { upsert: true });
+        return result.modifiedCount === 1 || result.upsertedCount === 1;
+      } catch (error) {
+        // An active lease makes the filter miss; the unique guild key blocks a second insert.
+        if (error?.code === 11000 && error.keyPattern?.guildId === 1) return false;
+        throw error;
+      }
     },
     release: async (guildId, token) => {
       await model.updateOne({ guildId, launchToken: token }, { $unset: { launchToken: '', launchExpiresAt: '' } });

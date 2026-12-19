@@ -181,16 +181,14 @@ test('a fresh .setup can configure, preview, announce, play and award without a 
   assert.equal(f.sent.filter(m => m.channelId === adminId).length, 2, 'setup overview and one admin panel');
 });
 
-test('wrong channel, non-admins and stale or spoofed controls never launch a game', async () => {
+test('wrong-channel, non-admin, stale and spoofed clicks never launch a game', async () => {
   const f = fixture({ channelId: eventId, adminChannelId: adminId });
-  await f.run('.quickgame', { channel: f.event });
-  assert.equal(f.sent.length, 0, 'no administrative hint in the public game channel');
   await f.run('.quickgame', { permissions: new PermissionsBitField() });
   assert.match(embed(f.sent.at(-1).payload).description, /Manage Server/);
   await f.run('.quickgame');
   const panel = f.sent.at(-1);
   const id = component(panel.payload, 'announce').custom_id;
-  for (const [m, perms] of [[panel, new PermissionsBitField()], [{ ...panel, id: 'old' }, permissions], [{ ...panel, author: { id: 'other-bot' } }, permissions]]) {
+  for (const [m, perms] of [[panel, new PermissionsBitField()], [{ ...panel, channelId: eventId }, permissions], [{ ...panel, id: 'old' }, permissions], [{ ...panel, author: { id: 'other-bot' } }, permissions]]) {
     const result = await f.press(m, id, 'button', undefined, perms);
     assert.equal(result.replies[0].flags, undefined);
     assert.ok(result.replies[0].embeds.length);
@@ -283,15 +281,20 @@ test('a new dashboard only replaces controls in its channel and keeps permission
   assert.equal(f.sent.at(-1).channelId, eventId);
 });
 
-test('a missing admin channel can be repaired in place and the shortcut still works there', async () => {
+test('.quickgame opens and stays usable in another channel, without moving the event', async () => {
   const f = fixture({ adminChannelId: 'deleted', channelId: eventId });
-  const panel = await dashboardPanel(f, f.thread);
+  await f.run('.quickgame', { channel: f.thread, permissions: new PermissionsBitField() });
+  assert.match(embed(f.sent.at(-1).payload).description, /Manage Server/);
+  await f.run('.quickgame', { channel: f.thread });
+  const panel = f.sent.at(-1);
+  assert.equal(panel.channelId, threadId);
+  assert.equal(embed(panel.payload).title, '🎮 Quick Game control panel');
   await f.click(panel, 'config');
   await f.click(panel, 'adminChannel', 'channel', adminId);
   assert.equal(f.cfg.adminChannelId, adminId);
   await f.click(panel, 'home');
-  await f.run('.quickgame');
-  assert.equal(f.sent.at(-1).channelId, adminId);
+  await f.run('.quickgame', { channel: f.event });
+  assert.equal(embed(f.sent.at(-1).payload).title, '🎮 Quick Game control panel');
   await f.click(panel, 'start');
   assert.equal(f.sent.at(-1).channelId, eventId);
   assert.equal(f.client.gameNight.state(guildId).state, 'Active');

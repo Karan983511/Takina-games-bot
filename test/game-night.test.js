@@ -604,6 +604,8 @@ test('a regular member opens .qg and starts there with the button, without role 
   assert.equal(awards.length, 0);
   assert.equal(sent.filter(post => post.content).length, 0);
   assert.match(cardText(sent.at(-1)), /Casual Quick Game winner/);
+  assert.equal(sent.at(-1).embeds[0].data.description, '<@member> won the game!');
+  assert.deepEqual(sent.at(-1).allowedMentions, { parse: [] });
 });
 
 test('a latecomer who wins on speed leads every scoreboard, including the top 20', async () => {

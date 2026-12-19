@@ -501,7 +501,7 @@ test('a member can start a casual five-round game without consulting rewards or 
   assert.deepEqual(awards, []);
   assert.equal(client.gameNight.state('guild').practice, true);
   assert.match(cardText(sent.at(-1)), /Casual Quick Game winner/);
-  assert.match(cardText(sent.at(-1)), /No role rewards or pings/);
+  assert.equal(sent.at(-1).embeds[0].data.footer, undefined);
   assert.ok(sent.every(post => !post.content));
 });
 
@@ -597,6 +597,7 @@ test('a regular member opens .qg and starts there with the button, without role 
   assert.equal(acknowledged, 2);
   const session = client.gameNight.sessions.get(guild.id);
   assert.ok(session?.practice);
+  assert.equal(session.round.msg.payload.embeds[0].data.footer, undefined);
   assert.equal(session.channel.id, other.id);
   assert.equal(menu.payload.components.length, 0);
   await interactionCreate.execute(click(session.round, 'member', 0, other.id).interaction, client);

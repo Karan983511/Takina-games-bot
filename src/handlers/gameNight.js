@@ -454,9 +454,13 @@ export class GameNight {
       for (let i = 0; i < buttons.length; i += perRow) {
         components.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + perRow)));
       }
-      const roundCard = phase => nightEmbed(game, phase).setAuthor({
-        name: `Quick Game · Round ${session.index + 1}/${session.rounds.length}`,
-      }).setFooter({ text: session.practice ? 'Just for fun · One answer per player · No roles' : 'One answer per player · Results at timeout · Speed breaks ties' });
+      const roundCard = phase => {
+        const card = nightEmbed(game, phase).setAuthor({
+          name: `Quick Game · Round ${session.index + 1}/${session.rounds.length}`,
+        });
+        if (!session.practice) card.setFooter({ text: 'One answer per player · Results at timeout · Speed breaks ties' });
+        return card;
+      };
       const msg = await session.channel.send({
         embeds: [roundCard(state)], components: game.reveal ? [] : components, allowedMentions: NO_PINGS,
       });
@@ -571,8 +575,7 @@ export class GameNight {
         ? (session.practice ? `<@${winner}> won the game!` : `Congratulations, <@${winner}>! You’re the Quick Game Champion.`) +
           (tied ? ' Fastest correct answers broke the tie.' : '')
         : 'No winner this session.');
-      if (session.practice) champion.setFooter({ text: 'Just for fun · No role rewards or pings' });
-      else champion.addFields({ name: 'Champion reward', value: award || 'No role awarded this session.' });
+      if (!session.practice) champion.addFields({ name: 'Champion reward', value: award || 'No role awarded this session.' });
       try {
         await session.channel.send({ embeds: [results], allowedMentions: NO_PINGS, ...this.sendKey(session, 'r') });
         if (this.sessions.get(session.guildId) !== session) return;

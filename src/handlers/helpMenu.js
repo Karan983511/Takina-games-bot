@@ -20,10 +20,10 @@ export function helpPage(page = 'members') {
         {
           name: '⚙️ Manage Server',
           value: [
-            '`.setup` or `.bsetup` — Open the setup dashboard',
+            '`.setup` or `.bsetup` — Open the dashboard. Choose **Manage Quick Game** to run events from any channel.',
             '`/setup` — Configure regular games, channels, timing, and rewards',
             '`/bsetup` — Configure booster roles, eligibility, rotation, and logs',
-            '`.quickgame` — Open Quick Game controls in the configured admin channel',
+            '`.quickgame` — Shortcut in the optional admin channel',
             '`.quickgame reward` — Announce a Champion event from anywhere; starts in 60 seconds',
           ].join('\n'),
         },

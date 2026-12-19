@@ -24,11 +24,11 @@ export async function postSetupDashboard(message, client) {
   const embed = new EmbedBuilder()
     .setColor(0xF47FFF)
     .setTitle('Takina Setup')
-    .setDescription('Manage Server is required for all controls. Quick Game panels are visible in chat; Games and Boosters open privately.')
+    .setDescription('Manage Server is required for all controls. Quick Game opens in this chat. Games and Boosters open privately.')
     .addFields(
       { name: 'Games', value: `Auto-games: ${games.enabled ? 'on' : 'off'} · ${games.enabledCount} enabled`, inline: true },
       { name: 'Booster Manager', value: 'Custom roles, sharing, rotation, and retention.', inline: true },
-      { name: 'Quick Game', value: 'Manual starts, announcement settings, and Champion awards.', inline: true },
+      { name: 'Quick Game', value: 'Manage events here. Games and announcements go to the game channel.', inline: true },
       { name: 'Database', value: database, inline: true },
     )
     .setFooter({ text: 'Status at the time this menu was posted' });

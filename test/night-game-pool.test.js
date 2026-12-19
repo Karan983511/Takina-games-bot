@@ -230,3 +230,30 @@ test('a stale confirmation cannot remove a renewed Champion award', async () => 
   assert.match(await service.removeAward(guild, actor, award), /changed or expired/);
   assert.deepEqual(log, [['add', 'winner']]);
 });
+
+test('a shorter reward setting does not show a false expiry when the winner still has longer left', async () => {
+  const day = 86_400_000;
+  const { service, guild, actor, advance } = fixture({ durationMs: 7 * day });
+  await service.award(guild, ['winner']);
+  const end = (await service.activeAwards(guild)).find(a => a.userId === 'winner').expiresAt;
+  advance(day);
+  await service.setDuration(guild, actor, '1d');
+  const result = await service.award(guild, ['winner']);
+  assert.ok(result.includes('<t:' + Math.floor(end / 1000) + ':R>'));
+  assert.doesNotMatch(result, /for 1d/);
+});
+
+test('an uncached Champion role is verified before expiry discards its saved timer', async () => {
+  const { service, guild, roleHolder, advance, log } = fixture({ durationMs: 60_000 });
+  await service.award(guild, ['winner']);
+  const role = guild.roles.cache.get(roleId);
+  guild.roles.cache.clear();
+  guild.roles.fetch = async () => { throw new Error('Discord is temporarily unavailable'); };
+  advance(60_000);
+  await service.expire(guild);
+  assert.equal(roleHolder.value.timedAwards.length, 2);
+  guild.roles.fetch = async () => role;
+  await service.expire(guild);
+  assert.equal(roleHolder.value.timedAwards.length, 0);
+  assert.deepEqual(log.slice(1), [['remove', 'old'], ['remove', 'winner']]);
+});

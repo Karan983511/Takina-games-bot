@@ -17,10 +17,10 @@ const schema = new mongoose.Schema({
 
 export const ChampionConfig = mongoose.model('GameNightChampion', schema);
 
-function usableRole(guild, role) {
+export function canAwardChampion(guild, role) {
   return Boolean(role && role.id !== guild.id && !role.managed && !role.mentionable &&
     role.editable && role.permissions?.bitfield === 0n &&
-    guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) &&
+    guild.members.me?.permissions?.has(PermissionFlagsBits.ManageRoles) &&
     ![...guild.channels.cache.values()].some(channel => (channel.permissionOverwrites?.cache.get(role.id)?.allow.bitfield ?? 0n) !== 0n));
 }
 
@@ -90,10 +90,12 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     for (const lease of times) {
       if (+new Date(lease.expiresAt) > now()) continue;
       try {
-        const role = guild.roles.cache.get(lease.roleId);
+        // A cache miss alone is not proof the role was deleted. On a fetch failure
+        // leave this lease for the next sweep, just as for a failed member lookup.
+        const role = guild.roles.cache.get(lease.roleId) ?? await guild.roles.fetch(lease.roleId);
         if (role) {
           // Don't touch a role that no longer matches the cosmetic-only rules.
-          if (!usableRole(guild, role)) continue;
+          if (!canAwardChampion(guild, role)) continue;
           const member = await getMember(guild, lease.userId);
           if (member?.roles.cache.has(role.id)) await member.roles.remove(role, 'Quick Game Champion award expired');
         }
@@ -135,7 +137,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     const id = input.match(/^(?:<@&(\d{17,20})>|(\d{17,20}))$/)?.slice(1).find(Boolean);
     if (!id) return 'Choose a cosmetic role in the Quick Game panel, or turn future awards off.';
     const role = guild.roles.cache.get(id);
-    if (!usableRole(guild, role)) {
+    if (!canAwardChampion(guild, role)) {
       return 'Choose a non-mentionable cosmetic role with no server or channel permissions, below Takina’s role. Takina needs Manage Roles.';
     }
     if (actor.id !== guild.ownerId && (actor.roles?.highest?.comparePositionTo(role) ?? 0) <= 0) {
@@ -166,7 +168,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
       +new Date(entry.expiresAt) === target.expiresAt && target.expiresAt > now());
     if (!lease) return 'That award changed or expired. Open Manage Champions and select it again.';
     const role = guild.roles.cache.get(lease.roleId);
-    if (!usableRole(guild, role)) return 'That role can’t be removed safely. Check that it’s still cosmetic and below Takina.';
+    if (!canAwardChampion(guild, role)) return 'That role can’t be removed safely. Check that it’s still cosmetic and below Takina.';
     const member = await getMember(guild, lease.userId);
     if (actor.id !== guild.ownerId && ((actor.roles?.highest?.comparePositionTo(role) ?? 0) <= 0 ||
         (member && (member.id === guild.ownerId || (member.id !== actor.id &&
@@ -190,12 +192,13 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
     const current = await migrateLegacy(guild.id);
     if (!current?.roleId || !winnerIds.length) return '';
     const role = guild.roles.cache.get(current.roleId);
-    if (!usableRole(guild, role)) return 'Champion role wasn’t awarded: check the role, Takina’s permissions, and its position.';
+    if (!canAwardChampion(guild, role)) return 'Champion role wasn’t awarded: check the role, Takina’s permissions, and its position.';
 
     const added = [];
     const leases = new Map((current.timedAwards ?? []).map(entry => [`${entry.roleId}:${entry.userId}`, entry]));
     const duration = current.durationMs || DEFAULT_DURATION;
     let awarded = 0;
+    let retainedEnd;
     let manual = 0;
     try {
       for (const id of new Set(winnerIds)) {
@@ -214,6 +217,7 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
           added.push(member);
         }
         const previousEnd = +(leases.get(key)?.expiresAt ?? 0);
+        if (previousEnd > awardedAt + duration) retainedEnd = previousEnd;
         leases.set(key, { roleId: role.id, userId: id, expiresAt: new Date(Math.max(previousEnd, awardedAt + duration)) });
         awarded++;
       }
@@ -221,6 +225,9 @@ export function createChampionService({ model = ChampionConfig, now = Date.now, 
         'Champion role wasn’t awarded: no winners are still in the server.';
       const update = await model.updateOne(matches(guild.id, current), { $set: { timedAwards: [...leases.values()] } });
       if (update.matchedCount !== 1) throw new Error('Champion configuration changed');
+      if (retainedEnd && awarded === 1) {
+        return `Champion role: <@&${role.id}> · expires <t:${Math.floor(retainedEnd / 1000)}:R>.`;
+      }
       return `Champion role: <@&${role.id}> for ${formatDuration(duration)}.`;
     } catch {
       for (const member of added.reverse()) {

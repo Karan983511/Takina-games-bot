@@ -12,6 +12,10 @@ function menusFor(client) {
   return menus;
 }
 
+export function clearQuickGamePlayMenu(client, guildId) {
+  menusByClient.get(client)?.delete(guildId);
+}
+
 function inProgress(game, guildId) {
   return ['Announced', 'Active'].includes(game.state(guildId).state);
 }
@@ -103,6 +107,7 @@ export async function handleQuickGamePlayButton(interaction, client) {
       current.closed = true;
       return await interaction.editReply(playMenu('This channel is no longer the Quick Game channel.', { closed: true }));
     }
+    if (menus.get(guild.id) !== current) return;
     if (inProgress(game, guild.id)) return await interaction.editReply(playMenu(null, { busy: true }));
 
     const reason = await game.startCasual(guild, interaction.channelId);

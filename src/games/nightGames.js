@@ -30,6 +30,13 @@ const ambiguousRiddleChoices = [
   ['Light', 'Wind'], ['A towel', 'A sponge'], ['A clock', 'A sundial'], ['A candle', 'Charcoal'],
 ];
 const ambiguousPhraseChoices = [['Agree on the plan', 'Agree with someone']];
+// Some words in a different bank are still valid members of the target category.
+const alsoBelongs = {
+  metals: ['Mercury'],
+  insects: ['Cricket'],
+  fruit: ['Pepper'],
+  'tree species': ['Apple', 'Mango', 'Peach', 'Pear', 'Fig', 'Clove', 'Cinnamon'],
+};
 const avoidSimilar = (pool, answer, overlaps) =>
   pool.filter(choice => !overlaps.some(group => group.includes(answer) && group.includes(choice)));
 
@@ -41,7 +48,7 @@ const builders = [
   },
   (r) => {
     const [[category, words], [, distractors]] = shuffle(groups, r);
-    const odd = pick(distractors, r);
+    const odd = pick(distractors.filter(word => !alsoBelongs[category]?.includes(word)), r);
     return options('odd', 'Odd One Out', `Select the item that does **not** belong with ${category}.`, [...shuffle(words, r).slice(0, 3), odd], odd, r);
   },
   (r) => {
@@ -70,7 +77,7 @@ const builders = [
     const [target, distractor] = shuffle(pick(symbolThemes, r), r);
     const count = 3 + Math.floor(r() * 6);
     const tiles = shuffle([...Array(count).fill(target), ...Array(14 - count).fill(distractor)], r);
-    return quiz('count', 'Count It', `How many ${target} do you see?\n\n${tiles.slice(0, 7).join(' ')}\n${tiles.slice(7).join(' ')}`, String(count), [-2, -1, 1, 2].map(n => String(count + n)), r);
+    return quiz('count', 'Count It', `How many ${target} do you see in the two rows below?\n\n${tiles.slice(0, 7).join(' ')}\n${tiles.slice(7).join(' ')}`, String(count), [-2, -1, 1, 2].map(n => String(count + n)), r);
   },
   (r) => {
     const [, pool] = pick(groups, r);

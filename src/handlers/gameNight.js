@@ -572,7 +572,7 @@ export class GameNight {
         { name: `Final round: ${round.game.title}`, value: embed.data.description },
       );
       const champion = quickCard(session.practice ? '🏆 Casual Quick Game winner' : '🏆 Quick Game Champion', winner
-        ? (session.practice ? `<@${winner}> won the game!` : `Congratulations, <@${winner}>! You’re the Quick Game Champion.`) +
+        ? (session.practice ? `<@${winner}> won the game.` : `Congratulations, <@${winner}>! You’re the Quick Game Champion.`) +
           (tied ? ' Fastest correct answers broke the tie.' : '')
         : 'No winner this session.');
       if (!session.practice) champion.addFields({ name: 'Champion reward', value: award || 'No role awarded this session.' });
